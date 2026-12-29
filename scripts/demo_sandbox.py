@@ -22,6 +22,7 @@ import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, cast
+from uuid import uuid4
 
 import httpx
 
@@ -196,36 +197,56 @@ def _check_port_free(port: int, name: str) -> None:
 
 
 def _write_private_text(path: Path, content: str) -> None:
-    """Create or replace a file atomically with restrictive permissions (0o600 on POSIX)."""
+    """Atomically replace a file via a private 0o600 temp file (never mutates hardlinks)."""
     if path.is_symlink():
         raise RuntimeError(f"Refusing to write through symlink: {path}")
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | int(getattr(os, "O_NOFOLLOW", 0))
-    fd = os.open(str(path), flags, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(content)
-    if os.name != "nt":
-        path.chmod(0o600)
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:8]}.tmp")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | int(getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(str(tmp_path), flags, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.name != "nt":
+            tmp_path.chmod(0o600)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        raise
 
 
-def _safe_reset_demo_dir(raw_demo_dir: Path) -> Path:
-    """Reset only managed demo artifacts inside a verified sandbox directory."""
+def _validate_demo_dir(raw_demo_dir: Path, *, action: str) -> Path:
+    """Validate that a demo directory is safe and never claims an unmarked non-empty directory."""
     if raw_demo_dir.is_symlink():
-        raise RuntimeError(f"Refusing to --reset symlink path: {raw_demo_dir}")
+        raise RuntimeError(f"Refusing to {action} symlink path: {raw_demo_dir}")
     demo_dir = raw_demo_dir.resolve()
     if demo_dir in {REPO_ROOT.resolve(), BACKEND_DIR.resolve()} or demo_dir.parent == demo_dir:
-        raise RuntimeError(f"Refusing to --reset unsafe directory: {demo_dir}")
+        raise RuntimeError(f"Refusing to {action} unsafe directory: {demo_dir}")
     if not demo_dir.exists():
         return demo_dir
     if not demo_dir.is_dir():
-        raise RuntimeError(f"Refusing to --reset non-directory path: {demo_dir}")
+        raise RuntimeError(f"Refusing to {action} non-directory path: {demo_dir}")
 
     marker = demo_dir / SANDBOX_MARKER
     existing_entries = list(demo_dir.iterdir())
     if existing_entries and (not marker.exists() or marker.is_symlink()):
         raise RuntimeError(
-            f"Refusing to --reset '{demo_dir}': directory is non-empty and lacks "
+            f"Refusing to {action} '{demo_dir}': directory is non-empty and lacks "
             f"sandbox marker '{SANDBOX_MARKER}'."
         )
+    return demo_dir
+
+
+def _safe_reset_demo_dir(raw_demo_dir: Path) -> Path:
+    """Reset only managed demo artifacts inside a verified sandbox directory."""
+    demo_dir = _validate_demo_dir(raw_demo_dir, action="--reset")
+    if not demo_dir.exists():
+        return demo_dir
 
     for filename in MANAGED_SANDBOX_FILES:
         target = demo_dir / filename
@@ -252,13 +273,9 @@ def _prepare_demo_config(
     prom_port: int,
     inherit_user_llm: bool = False,
 ) -> tuple[Path, Path]:
-    if demo_dir.is_symlink():
-        raise RuntimeError(f"Refusing to use symlink as demo directory: {demo_dir}")
+    demo_dir = _validate_demo_dir(demo_dir, action="use")
     demo_dir.mkdir(parents=True, exist_ok=True)
-    marker = demo_dir / SANDBOX_MARKER
-    if marker.is_symlink():
-        raise RuntimeError(f"Refusing to write symlink sandbox marker: {marker}")
-    marker.write_text("ai-workbench-demo-sandbox\n", encoding="utf-8")
+    _write_private_text(demo_dir / SANDBOX_MARKER, "ai-workbench-demo-sandbox\n")
 
     db_file = demo_dir / "workbench_demo.sqlite3"
     checkpoint_file = demo_dir / "checkpoints_demo.sqlite3"
@@ -507,11 +524,17 @@ def _resolve_npm_executable() -> str:
     return shutil.which("npm") or "npm"
 
 
-def _terminate_process_tree(proc: subprocess.Popen[str] | None) -> None:
-    """Terminate a child process and its descendants cleanly on both Windows and POSIX."""
-    if proc is None or proc.poll() is not None:
+def _terminate_process_tree(
+    proc: subprocess.Popen[str] | None,
+    *,
+    grace_seconds: float = 5.0,
+) -> None:
+    """Terminate a child process and its entire descendant process group on Windows and POSIX."""
+    if proc is None:
         return
     if os.name == "nt":
+        if proc.poll() is not None:
+            return
         subprocess.run(
             ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
             stdout=subprocess.DEVNULL,
@@ -519,7 +542,7 @@ def _terminate_process_tree(proc: subprocess.Popen[str] | None) -> None:
             check=False,
         )
         try:
-            proc.wait(timeout=5.0)
+            proc.wait(timeout=grace_seconds)
         except subprocess.TimeoutExpired:
             proc.kill()
         return
@@ -527,23 +550,51 @@ def _terminate_process_tree(proc: subprocess.Popen[str] | None) -> None:
     killpg = getattr(os, "killpg", None)
     sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
     if callable(killpg):
+        pgid = proc.pid
         try:
-            killpg(proc.pid, signal.SIGTERM)
+            killpg(pgid, signal.SIGTERM)
         except ProcessLookupError:
+            proc.poll()
             return
-    else:
-        proc.terminate()
-    try:
-        proc.wait(timeout=5.0)
-    except subprocess.TimeoutExpired:
-        if callable(killpg):
+        except PermissionError:
+            proc.poll()
+            return
+
+        deadline = time.monotonic() + grace_seconds
+        group_alive = True
+        while time.monotonic() < deadline:
+            proc.poll()
             try:
-                killpg(proc.pid, sigkill)
-            except ProcessLookupError:
-                return
-        else:
-            proc.kill()
-        proc.wait(timeout=5.0)
+                killpg(pgid, 0)
+            except (ProcessLookupError, PermissionError):
+                group_alive = False
+                break
+            time.sleep(0.05)
+
+        if group_alive:
+            try:
+                killpg(pgid, sigkill)
+            except (ProcessLookupError, PermissionError):
+                pass
+            kill_deadline = time.monotonic() + 2.0
+            while time.monotonic() < kill_deadline:
+                proc.poll()
+                try:
+                    killpg(pgid, 0)
+                except (ProcessLookupError, PermissionError):
+                    break
+                time.sleep(0.05)
+        proc.poll()
+        return
+
+    if proc.poll() is not None:
+        return
+    proc.terminate()
+    try:
+        proc.wait(timeout=grace_seconds)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=2.0)
 
 
 def _wait_frontend_ready(
@@ -603,9 +654,11 @@ def main() -> None:
         check_frontend=check_frontend,
     )
 
-    if args.demo_dir.is_symlink():
-        raise RuntimeError(f"Refusing to use symlink as demo directory: {args.demo_dir}")
-    demo_dir = _safe_reset_demo_dir(args.demo_dir) if args.reset else args.demo_dir.resolve()
+    demo_dir = (
+        _safe_reset_demo_dir(args.demo_dir)
+        if args.reset
+        else _validate_demo_dir(args.demo_dir, action="use")
+    )
 
     _check_port_free(args.prom_port, "simulated Prometheus")
     _check_port_free(args.api_port, "FastAPI backend")
@@ -631,7 +684,9 @@ def main() -> None:
     boot_code = (
         "import sys, uvicorn; "
         "from workbench.api.app import create_app; "
-        "app = create_app(config_path=sys.argv[1]); "
+        "from workbench.config import load_workbench_config; "
+        "cfg = load_workbench_config(config_path=sys.argv[1], user_override_path=sys.argv[1]); "
+        "app = create_app(config=cfg); "
         "uvicorn.run(app, host='127.0.0.1', port=int(sys.argv[2]), log_level='info')"
     )
     try:

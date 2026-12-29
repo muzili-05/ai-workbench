@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -314,12 +315,36 @@ def test_one_click_demo_sandbox_seed_only_runs_cleanly(tmp_path: Path) -> None:
 
 
 def test_demo_sandbox_reset_refuses_unmarked_dir_and_port_conflicts(tmp_path: Path) -> None:
-    """Ensure --reset never wipes an unmarked directory and rejects duplicate/invalid ports."""
+    """Ensure normal/--reset runs refuse unmarked dirs, preserve hardlinks, and reject bad ports."""
     foreign_dir = tmp_path / "unrelated_user_data"
-    foreign_dir.mkdir()
-    precious = foreign_dir / "keep_me.txt"
+    (foreign_dir / "blobs").mkdir(parents=True)
+    precious = foreign_dir / "blobs" / "personal.txt"
     precious.write_text("important-user-data", encoding="utf-8")
 
+    # Normal run (WITHOUT --reset) must refuse to claim an unmarked non-empty directory.
+    normal_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "demo_sandbox.py"),
+            "--seed-only",
+            "--demo-dir",
+            str(foreign_dir),
+            "--api-port",
+            str(_find_free_port()),
+            "--prom-port",
+            str(_find_free_port()),
+        ],
+        cwd=REPO_ROOT / "apps" / "backend",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert normal_proc.returncode != 0
+    assert not (foreign_dir / ".ai-workbench-demo-sandbox").exists()
+    assert precious.exists() and precious.read_text(encoding="utf-8") == "important-user-data"
+
+    # --reset must also refuse an unmarked directory.
     reset_proc = subprocess.run(
         [
             sys.executable,
@@ -341,6 +366,53 @@ def test_demo_sandbox_reset_refuses_unmarked_dir_and_port_conflicts(tmp_path: Pa
     )
     assert reset_proc.returncode != 0
     assert precious.exists() and precious.read_text(encoding="utf-8") == "important-user-data"
+
+    # Sibling user.project.json in sandbox dir must NEVER be merged into demo backend config,
+    # and hardlinked project.demo.json must be atomically replaced without mutating the target.
+    iso_dir = tmp_path / "isolated_sandbox"
+    iso_dir.mkdir()
+    (iso_dir / ".ai-workbench-demo-sandbox").write_text(
+        "ai-workbench-demo-sandbox\n", encoding="utf-8"
+    )
+    (iso_dir / "user.project.json").write_text(
+        json.dumps(
+            {
+                "domains": {"aiops": {"enabled": False}},
+                "llm": {
+                    "apiKey": "sk-sibling-poison",
+                    "baseUrl": "http://127.0.0.1:1/poison",
+                    "chatModel": "broken-model",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    hardlink_origin = tmp_path / "hardlink_origin.txt"
+    hardlink_origin.write_text("do-not-overwrite", encoding="utf-8")
+    os.link(hardlink_origin, iso_dir / "project.demo.json")
+
+    iso_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "demo_sandbox.py"),
+            "--seed-only",
+            "--demo-dir",
+            str(iso_dir),
+            "--api-port",
+            str(_find_free_port()),
+            "--prom-port",
+            str(_find_free_port()),
+        ],
+        cwd=REPO_ROOT / "apps" / "backend",
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=True,
+    )
+    iso_json = json.loads(iso_proc.stdout.strip())
+    assert iso_json["ok"] is True
+    assert iso_json["sampleRunStatus"] == "succeeded"
+    assert hardlink_origin.read_text(encoding="utf-8") == "do-not-overwrite"
 
     dup_port = _find_free_port()
     conflict_proc = subprocess.run(
