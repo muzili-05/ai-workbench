@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+      - name: Sync dependencies
+        run: uv sync --frozen
+      - name: Run Alembic migrations
+        run: uv run alembic upgrade head
+      - name: Lint with Ruff
+        run: uv run ruff check .
+      - name: Typecheck with strict Pyright
+        run: uv run pyright
+      - name: Run pytest suite
+        run: uv run pytest -v
+
+  contracts-and-frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+      - name: Install workspace dependencies
+        run: npm ci
+      - name: Typecheck and test shared API contracts
+        run: |
+          npm run contracts:typecheck
+          npm run contracts:test
+      - name: Typecheck, test, and build Vue 3 frontend
+        run: |
+          npm run frontend:typecheck
+          npm run frontend:test
+          npm run frontend:build
