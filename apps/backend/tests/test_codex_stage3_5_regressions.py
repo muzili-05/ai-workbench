@@ -24,6 +24,7 @@ from tests.conftest import (
 )
 from workbench.api.app import create_app
 from workbench.api.container import AppContainer, build_app_container
+from workbench.chat.llm import _parse_openai_sse_stream  # pyright: ignore[reportPrivateUsage]
 from workbench.chat.memory import CompactableMessage, build_compaction_prompt_with_boundary
 from workbench.config import AlertSourceSettings
 from workbench.documents.blob_store import LocalFileBlobStore
@@ -288,6 +289,9 @@ async def test_p0_mcp_ssrf_allowlist_enforces_strict_origin_and_path_boundaries(
         "http://127.0.0.1:80000/mcp",
         "http://127.0.0.1:8000/mcp-evil",
         "https://127.0.0.1:8000/mcp",
+        "http://127.0.0.1:8000/mcp/../admin",
+        "http://127.0.0.1:8000/mcp/%2e%2e/admin",
+        "http://127.0.0.1:8000/mcp\\admin",
     ):
         with pytest.raises(AppError):
             await validate_mcp_url(
@@ -506,3 +510,120 @@ async def test_p1_chat_compaction_boundary_and_recent_window(
         limit=5,
     )
     assert [m.sequence for m in recent] == [11, 12, 13, 14, 15]
+
+
+async def test_gate1_stale_lease_owner_fencing_and_exhausted_lease_run_sync(
+    container: AppContainer,
+    client: AsyncClient,
+    clock: MutableClock,
+) -> None:
+    container.workflow_engine.register(_OneShotSideEffectWorkflow())
+    user_id, _headers = await _register_user(client, "lease_fence@example.com")
+    await container.job_runtime.stop()
+
+    run, job = await container.workflow_engine.start_run(
+        owner_user_id=user_id,
+        workflow_type="reg.side_effect",
+        title="租约防并发写回与超时同步",
+        input_payload={},
+        max_attempts=2,
+    )
+    claimed_1 = await container.job_repository.claim_next(
+        worker_id="worker-1",
+        lease_seconds=5,
+        now=clock(),
+    )
+    assert claimed_1 is not None and claimed_1.id == job.id
+
+    # Mark run running under worker-1's valid lease.
+    running = await container.workflow_repository.transition_run(
+        owner_user_id=user_id,
+        run_id=run.id,
+        expected_statuses=("queued",),
+        expected_job_id=job.id,
+        expected_lease_owner=claimed_1.lease_owner,
+        status="running",
+        started_at=clock(),
+        now=clock(),
+    )
+    assert running is not None
+
+    # Lease expires; worker-2 reclaims the SAME job_id with a new lease_owner token.
+    clock.advance(seconds=10)
+    requeued, _failed_count = await container.job_repository.reclaim_expired_leases(now=clock())
+    assert requeued >= 1
+    claimed_2 = await container.job_repository.claim_next(
+        worker_id="worker-2",
+        lease_seconds=10,
+        now=clock(),
+    )
+    assert claimed_2 is not None and claimed_2.id == job.id
+
+    # Stale worker-1 MUST be fenced out from writing succeeded on the run!
+    stale_write = await container.workflow_repository.transition_run(
+        owner_user_id=user_id,
+        run_id=run.id,
+        expected_statuses=("running",),
+        expected_job_id=job.id,
+        expected_lease_owner=claimed_1.lease_owner,
+        status="succeeded",
+        output={"stale": True},
+        finished_at=clock(),
+        now=clock(),
+    )
+    assert stale_write is None
+
+    # Now let worker-2's final attempt (attempt 2/2) expire -> workflow run syncs to failed!
+    clock.advance(seconds=20)
+    await container.job_repository.reclaim_expired_leases(now=clock())
+    final_run = await container.workflow_engine.get_run(owner_user_id=user_id, run_id=run.id)
+    assert final_run.status == "failed"
+
+
+async def test_gate1_historical_job_cancel_does_not_cancel_resumed_workflow_run(
+    container: AppContainer,
+    client: AsyncClient,
+) -> None:
+    container.workflow_engine.register(_InterruptOnlyWorkflow())
+    user_id, headers = await _register_user(client, "hist_job_cancel@example.com")
+
+    run, job1 = await container.workflow_engine.start_run(
+        owner_user_id=user_id,
+        workflow_type="reg.interrupt_race",
+        title="历史任务取消不误杀恢复中任务",
+        input_payload={},
+    )
+    for _ in range(100):
+        cur = await container.workflow_engine.get_run(owner_user_id=user_id, run_id=run.id)
+        if cur.status == "waiting_input":
+            break
+        await asyncio.sleep(0.05)
+
+    # Stop workers before resuming so job2 stays queued.
+    await container.job_runtime.stop()
+    resumed_run, job2 = await container.workflow_engine.resume_run(
+        owner_user_id=user_id,
+        run_id=run.id,
+        resume_value="continue",
+    )
+    assert resumed_run.job_id == job2.id
+
+    # Cancelling historical job1 must NOT cancel resumed_run (owned by job2).
+    resp = await client.post(f"/jobs/{job1.id}:cancel", headers=headers)
+    assert resp.status_code == 200
+    still_active = await container.workflow_engine.get_run(owner_user_id=user_id, run_id=run.id)
+    assert still_active.status == "queued"
+    assert still_active.job_id == job2.id
+
+
+async def test_gate1_truncated_length_finish_rejects_malformed_tool_call() -> None:
+    sse_body = (
+        b'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1",'
+        b'"function":{"name":"search_cls_logs","arguments":"{\\"query\\": \\"trunc"}}]},'
+        b'"finish_reason":"length"}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
+    response = httpx.Response(200, content=sse_body)
+    chunks = [chunk async for chunk in _parse_openai_sse_stream(response)]
+    assert all(len(chunk.tool_calls) == 0 for chunk in chunks)
+

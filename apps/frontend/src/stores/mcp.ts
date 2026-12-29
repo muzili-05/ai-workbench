@@ -46,31 +46,51 @@ export const useMcpStore = defineStore("mcp", () => {
   }
 
   async function createConnection(input: McpConnectionInput): Promise<boolean> {
+    const startEpoch = apiClient.getSessionEpoch();
     error.value = null;
     try {
       const created = await endpoints.mcp.create(input);
+      if (apiClient.getSessionEpoch() !== startEpoch) {
+        return false;
+      }
       connections.value = [created, ...connections.value];
       return true;
     } catch (err: unknown) {
-      error.value = err instanceof ApiClientError ? err.message : "创建 MCP 连接失败";
+      if (
+        apiClient.getSessionEpoch() === startEpoch &&
+        !(err instanceof DOMException && err.name === "AbortError")
+      ) {
+        error.value = err instanceof ApiClientError ? err.message : "创建 MCP 连接失败";
+      }
       return false;
     }
   }
 
   async function checkConnection(connectionId: string): Promise<boolean> {
+    const startEpoch = apiClient.getSessionEpoch();
     checkingId.value = connectionId;
     error.value = null;
     try {
       const res = await endpoints.mcp.check(connectionId);
+      if (apiClient.getSessionEpoch() !== startEpoch) {
+        return false;
+      }
       connections.value = connections.value.map((item) =>
         item.id === connectionId ? res.connection : item
       );
       return res.ok;
     } catch (err: unknown) {
-      error.value = err instanceof ApiClientError ? err.message : "检测 MCP 连接失败";
+      if (
+        apiClient.getSessionEpoch() === startEpoch &&
+        !(err instanceof DOMException && err.name === "AbortError")
+      ) {
+        error.value = err instanceof ApiClientError ? err.message : "检测 MCP 连接失败";
+      }
       return false;
     } finally {
-      checkingId.value = null;
+      if (apiClient.getSessionEpoch() === startEpoch && checkingId.value === connectionId) {
+        checkingId.value = null;
+      }
     }
   }
 

@@ -311,12 +311,13 @@ class WorkflowEngine:
                 max_attempts=2,
                 session=session,
             )
-            # Atomic conditional transition guarantees concurrent resume requests cannot create
-            # duplicate runnable jobs on the same LangGraph thread_id.
+            # Atomic conditional transition binds expected_job_id so concurrent resumes or stale
+            # resumes across multiple interrupts cannot hijack a newer job on the same thread_id.
             updated = await self._repo.transition_run(
                 owner_user_id=owner_user_id,
                 run_id=run.id,
                 expected_statuses=("waiting_input",),
+                expected_job_id=run.job_id,
                 status="queued",
                 job_id=job.id,
                 clear_interrupt=True,
@@ -351,15 +352,20 @@ class WorkflowEngine:
         *,
         owner_user_id: str,
         run_id: str,
+        expected_job_id: str | None = None,
     ) -> WorkflowRunRecord:
         run = await self.get_run(owner_user_id=owner_user_id, run_id=run_id)
         if run.status in TERMINAL_WORKFLOW_STATUSES:
+            return run
+        if expected_job_id is not None and run.job_id != expected_job_id:
+            # Historical job cancel request must never cancel a newer resumed run/job.
             return run
         now = self._clock()
         updated = await self._repo.transition_run(
             owner_user_id=owner_user_id,
             run_id=run.id,
             expected_statuses=("queued", "running", "waiting_input"),
+            expected_job_id=expected_job_id,
             status="cancelled",
             clear_interrupt=True,
             finished_at=now,
@@ -420,14 +426,16 @@ class WorkflowEngine:
         owner_user_id = context.job.owner_user_id
         run_id = str(context.job.payload.get("runId") or context.job.resource_id)
         mode = str(context.job.payload.get("mode") or "start")
+        lease_owner = context.job.lease_owner
         now = self._clock()
 
-        # Atomically claim active execution only when this job still owns a non-terminal run.
+        # Atomically claim active execution only when this job & active lease own the run.
         active_run = await self._repo.transition_run(
             owner_user_id=owner_user_id,
             run_id=run_id,
             expected_statuses=("queued", "running"),
             expected_job_id=context.job.id,
+            expected_lease_owner=lease_owner,
             status="running",
             started_at=now,
             now=now,
@@ -480,6 +488,7 @@ class WorkflowEngine:
                     run_id=active_run.id,
                     expected_statuses=("running",),
                     expected_job_id=context.job.id,
+                    expected_lease_owner=lease_owner,
                     status="waiting_input",
                     interrupt_payload=interrupt_payload,
                     now=self._clock(),
@@ -508,6 +517,7 @@ class WorkflowEngine:
                 run_id=active_run.id,
                 expected_statuses=("running",),
                 expected_job_id=context.job.id,
+                expected_lease_owner=lease_owner,
                 status="succeeded",
                 output=output,
                 clear_interrupt=True,
@@ -542,6 +552,7 @@ class WorkflowEngine:
                 run_id=active_run.id,
                 expected_statuses=("queued", "running"),
                 expected_job_id=context.job.id,
+                expected_lease_owner=lease_owner,
                 status="failed" if is_final_attempt else "queued",
                 error_message=err,
                 finished_at=self._clock() if is_final_attempt else None,

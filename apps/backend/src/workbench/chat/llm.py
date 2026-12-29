@@ -269,19 +269,20 @@ async def _parse_openai_sse_stream(
                 reasoning_delta=reasoning_delta,
             )
 
-    # Only submit tool calls if stream finished cleanly (never on truncated mid-stream EOF).
-    stream_completed = saw_done_marker or last_finish_reason in {
-        "tool_calls",
-        "stop",
-        "function_call",
-    }
+    # Reject tool calls on abnormal termination (e.g. length truncation + [DONE]) or malformed JSON.
+    abnormal_finish = last_finish_reason in {"length", "content_filter", "error"}
+    stream_completed = not abnormal_finish and (
+        last_finish_reason in {"tool_calls", "stop", "function_call"} or saw_done_marker
+    )
     finalized_calls: list[LlmToolCall] = []
     if stream_completed:
         for idx in sorted(pending_tool_calls):
             slot = pending_tool_calls[idx]
             if not slot["name"]:
                 continue
-            parsed_args = _parse_tool_arguments(slot["arguments"])
+            parsed_args = _parse_strict_tool_arguments(slot["arguments"])
+            if parsed_args is None:
+                continue
             finalized_calls.append(
                 LlmToolCall(
                     id=slot["id"] or f"call_{idx}",
@@ -329,17 +330,18 @@ def _extract_content_and_thinking(content: Any) -> tuple[str, str]:
     return "", ""
 
 
-def _parse_tool_arguments(raw: str) -> dict[str, Any]:
+def _parse_strict_tool_arguments(raw: str) -> dict[str, Any] | None:
+    """Parse tool arguments strictly as a complete JSON object; reject truncated/malformed JSON."""
     cleaned = raw.strip()
     if not cleaned:
         return {}
     try:
         parsed: Any = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return cast(dict[str, Any], parsed)
-        return {"value": parsed}
     except json.JSONDecodeError:
-        return {"raw": cleaned[:1000]}
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return cast(dict[str, Any], parsed)
 
 
 def _retry_delay(response: httpx.Response, attempt: int) -> float:

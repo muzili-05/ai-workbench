@@ -52,7 +52,7 @@ function validatePublicApiBaseUrl(rawUrl: string): string {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error(`Invalid frontend.apiBaseUrl: '${rawUrl}' is not a valid URL.`);
+    throw new Error("Invalid frontend.apiBaseUrl: value is not a valid URL.");
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Invalid frontend.apiBaseUrl: only http and https protocols are allowed.");

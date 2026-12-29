@@ -11,6 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from workbench.storage.models import (
+    BackgroundJobModel,
     WorkflowEvidenceModel,
     WorkflowReportModel,
     WorkflowRunModel,
@@ -149,6 +150,7 @@ class WorkflowRepository(Protocol):
         run_id: str,
         expected_statuses: Sequence[str] | None = None,
         expected_job_id: str | None = None,
+        expected_lease_owner: str | None = None,
         status: WorkflowRunStatus | None = None,
         job_id: str | None = None,
         plan: Sequence[Mapping[str, Any]] | None = None,
@@ -392,6 +394,7 @@ class SqlAlchemyWorkflowRepository:
         run_id: str,
         expected_statuses: Sequence[str] | None = None,
         expected_job_id: str | None = None,
+        expected_lease_owner: str | None = None,
         status: WorkflowRunStatus | None = None,
         job_id: str | None = None,
         plan: Sequence[Mapping[str, Any]] | None = None,
@@ -413,6 +416,17 @@ class SqlAlchemyWorkflowRepository:
             filters.append(WorkflowRunModel.status.in_(list(expected_statuses)))
         if expected_job_id is not None:
             filters.append(WorkflowRunModel.job_id == expected_job_id)
+        if expected_lease_owner is not None:
+            # Atomic lease fencing: reject stale attempts after another worker reclaimed the job.
+            active_lease = sa.exists().where(
+                BackgroundJobModel.id == WorkflowRunModel.job_id,
+                BackgroundJobModel.status == "running",
+                BackgroundJobModel.lease_owner == expected_lease_owner,
+                BackgroundJobModel.lease_expires_at.is_not(None),
+                BackgroundJobModel.lease_expires_at > now,
+                BackgroundJobModel.cancel_requested.is_(False),
+            )
+            filters.append(active_lease)
 
         values: dict[str, Any] = {"updated_at": now}
         if status is not None:

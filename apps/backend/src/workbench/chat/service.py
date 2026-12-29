@@ -22,7 +22,7 @@ from workbench.chat.memory import (
     build_memory_state,
     estimate_context_tokens,
     estimate_tokens,
-    fallback_extractive_summary,
+    fallback_extractive_summary_with_boundary,
     select_messages_for_compaction,
     should_auto_compact,
 )
@@ -423,10 +423,13 @@ class ChatService:
 
         if not new_summary.strip():
             used_fallback = True
-            new_summary = fallback_extractive_summary(
+            new_summary, fb_seq, fb_count = fallback_extractive_summary_with_boundary(
                 existing_summary=session.summary_text,
                 messages_to_compact=to_compact,
             )
+            if fb_seq > 0:
+                new_until_seq = fb_seq
+                compacted_count = fb_count
 
         remaining = [m for m in uncompacted if m.sequence > new_until_seq]
         domain = self._domains.get(session.domain_id)
@@ -626,11 +629,24 @@ class ChatService:
                 round_content: list[str] = []
                 round_tool_calls: list[LlmToolCall] = []
 
-                async for chunk in self._model.stream_chat(
+                stream_iter = self._model.stream_chat(
                     messages=llm_messages,
                     tools=tool_specs,
                     use_fast_model=False,
-                ):
+                ).__aiter__()
+                while True:
+                    remaining_stream = stream_deadline - monotonic()
+                    if remaining_stream <= 0:
+                        raise LlmChatError("Chat stream exceeded wall-clock timeout.")
+                    try:
+                        chunk = await asyncio.wait_for(
+                            stream_iter.__anext__(),
+                            timeout=remaining_stream,
+                        )
+                    except StopAsyncIteration:
+                        break
+                    except asyncio.TimeoutError as exc:
+                        raise LlmChatError("Chat stream exceeded wall-clock timeout.") from exc
                     if is_disconnected is not None and await is_disconnected():
                         raise asyncio.CancelledError("Client disconnected.")
                     if monotonic() > stream_deadline:
@@ -674,6 +690,9 @@ class ChatService:
                         ],
                     }
                 )
+
+                if monotonic() >= stream_deadline:
+                    raise LlmChatError("Chat stream exceeded wall-clock timeout.")
 
                 for tc in round_tool_calls[:8]:
                     if is_disconnected is not None and await is_disconnected():

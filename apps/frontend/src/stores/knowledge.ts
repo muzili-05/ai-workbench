@@ -25,9 +25,13 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   const error = ref<string | null>(null);
 
   let loadDocsSeq = 0;
+  let previewSeq = 0;
+  let searchSeq = 0;
 
   function reset(): void {
     loadDocsSeq += 1;
+    previewSeq += 1;
+    searchSeq += 1;
     knowledgeBases.value = [];
     activeKbId.value = null;
     documents.value = [];
@@ -153,18 +157,33 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
   }
 
   async function loadChunkPreview(docId: string): Promise<void> {
-    if (!activeKbId.value) {
+    const kbId = activeKbId.value;
+    if (!kbId) {
       return;
     }
-    chunkPreview.value = await endpoints.knowledge.previewChunks(activeKbId.value, docId);
+    const startEpoch = apiClient.getSessionEpoch();
+    const reqSeq = ++previewSeq;
+    const result = await endpoints.knowledge.previewChunks(kbId, docId);
+    if (
+      apiClient.getSessionEpoch() !== startEpoch ||
+      reqSeq !== previewSeq ||
+      activeKbId.value !== kbId
+    ) {
+      return;
+    }
+    chunkPreview.value = result;
   }
 
   async function deleteDocument(docId: string): Promise<void> {
-    if (!activeKbId.value) {
+    const kbId = activeKbId.value;
+    if (!kbId) {
       return;
     }
-    await endpoints.knowledge.deleteDocument(activeKbId.value, docId);
-    documents.value = documents.value.filter((doc) => doc.id !== docId);
+    const startEpoch = apiClient.getSessionEpoch();
+    await endpoints.knowledge.deleteDocument(kbId, docId);
+    if (apiClient.getSessionEpoch() === startEpoch && activeKbId.value === kbId) {
+      documents.value = documents.value.filter((doc) => doc.id !== docId);
+    }
   }
 
   async function search(options: {
@@ -177,23 +196,42 @@ export const useKnowledgeStore = defineStore("knowledge", () => {
     if (!options.query.trim()) {
       return;
     }
+    const startEpoch = apiClient.getSessionEpoch();
+    const reqSeq = ++searchSeq;
+    const kbId = activeKbId.value;
     searching.value = true;
     error.value = null;
     try {
-      searchResult.value = await endpoints.knowledge.search({
+      const res = await endpoints.knowledge.search({
         query: options.query.trim(),
         mode: options.mode,
         topK: options.topK,
         useRerank: options.useRerank,
-        ...(activeKbId.value ? { knowledgeBaseIds: [activeKbId.value] } : {}),
+        ...(kbId ? { knowledgeBaseIds: [kbId] } : {}),
         ...(options.knowledgeTypes && options.knowledgeTypes.length > 0
           ? { knowledgeTypes: options.knowledgeTypes }
           : {})
       });
+      if (
+        apiClient.getSessionEpoch() !== startEpoch ||
+        reqSeq !== searchSeq ||
+        activeKbId.value !== kbId
+      ) {
+        return;
+      }
+      searchResult.value = res;
     } catch (err: unknown) {
-      error.value = err instanceof ApiClientError ? err.message : "混合检索失败";
+      if (
+        apiClient.getSessionEpoch() === startEpoch &&
+        reqSeq === searchSeq &&
+        !(err instanceof DOMException && err.name === "AbortError")
+      ) {
+        error.value = err instanceof ApiClientError ? err.message : "混合检索失败";
+      }
     } finally {
-      searching.value = false;
+      if (apiClient.getSessionEpoch() === startEpoch && reqSeq === searchSeq) {
+        searching.value = false;
+      }
     }
   }
 

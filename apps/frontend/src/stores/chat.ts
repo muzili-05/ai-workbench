@@ -197,19 +197,39 @@ export const useChatStore = defineStore("chat", () => {
   }
 
   async function compactActiveSession(): Promise<void> {
-    if (!activeSession.value) {
+    const targetId = activeSession.value?.id;
+    if (!targetId) {
       return;
     }
-    const res = await endpoints.chat.compactSession(activeSession.value.id);
+    const startEpoch = apiClient.getSessionEpoch();
+    const startSeq = selectSeq;
+    const res = await endpoints.chat.compactSession(targetId);
+    if (
+      apiClient.getSessionEpoch() !== startEpoch ||
+      selectSeq !== startSeq ||
+      activeSession.value?.id !== targetId
+    ) {
+      return;
+    }
     activeSession.value = res.session;
     memory.value = res.memory;
   }
 
   async function clearActiveSession(): Promise<void> {
-    if (!activeSession.value) {
+    const targetId = activeSession.value?.id;
+    if (!targetId) {
       return;
     }
-    const res = await endpoints.chat.clearSession(activeSession.value.id);
+    const startEpoch = apiClient.getSessionEpoch();
+    const startSeq = selectSeq;
+    const res = await endpoints.chat.clearSession(targetId);
+    if (
+      apiClient.getSessionEpoch() !== startEpoch ||
+      selectSeq !== startSeq ||
+      activeSession.value?.id !== targetId
+    ) {
+      return;
+    }
     activeSession.value = res.session;
     messages.value = [];
   }

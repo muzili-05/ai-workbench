@@ -229,19 +229,30 @@ export const useAiopsStore = defineStore("aiops", () => {
   }
 
   async function saveToKnowledge(runId: string, knowledgeBaseId?: string): Promise<string | null> {
+    const startEpoch = apiClient.getSessionEpoch();
     savingToKb.value = true;
     error.value = null;
     try {
       const res = await endpoints.aiops.saveToKnowledge(runId, knowledgeBaseId);
+      if (apiClient.getSessionEpoch() !== startEpoch) {
+        return null;
+      }
       if (activeDetail.value && activeDetail.value.run.id === runId) {
         activeDetail.value = { ...activeDetail.value, report: res.report };
       }
       return res.document.id;
     } catch (err: unknown) {
-      error.value = err instanceof ApiClientError ? err.message : "转存知识库失败";
+      if (
+        apiClient.getSessionEpoch() === startEpoch &&
+        !(err instanceof DOMException && err.name === "AbortError")
+      ) {
+        error.value = err instanceof ApiClientError ? err.message : "转存知识库失败";
+      }
       return null;
     } finally {
-      savingToKb.value = false;
+      if (apiClient.getSessionEpoch() === startEpoch) {
+        savingToKb.value = false;
+      }
     }
   }
 

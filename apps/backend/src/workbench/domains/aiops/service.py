@@ -168,8 +168,11 @@ class AiopsService:
             knowledge_base_id=knowledge_base_id,
         )
 
-        # Idempotent promotion: if this run already linked a live document in the same KB, reuse
-        # it instead of overwriting unrelated documents by content hash.
+        case_filename = f"aiops-case-{detail.run.id}.md"
+
+        # Idempotent promotion & crash recovery: reuse either an already-linked document or a
+        # previously uploaded run-scoped case document (in case link_saved_document failed earlier).
+        existing_doc = None
         if detail.report.saved_document_id is not None:
             try:
                 existing_doc = await self._document_service.get_document(
@@ -179,26 +182,53 @@ class AiopsService:
                 )
             except AppError:
                 existing_doc = None
-            if existing_doc is not None and existing_doc.status == "ready":
-                job = None
-                if existing_doc.index_status not in {"indexed", "indexing"}:
-                    existing_doc, job = await self._document_service.enqueue_index_document(
-                        owner_user_id=owner_user_id,
-                        kb_id=target_kb_id,
-                        doc_id=existing_doc.id,
+
+        if existing_doc is None:
+            kb_docs, _total = await self._document_service.list_documents(
+                owner_user_id=owner_user_id,
+                kb_id=target_kb_id,
+                limit=100,
+                offset=0,
+            )
+            existing_doc = next(
+                (
+                    doc
+                    for doc in kb_docs
+                    if doc.status == "ready"
+                    and (
+                        doc.filename == case_filename
+                        or doc.metadata.get("sourceRunId") == detail.run.id
                     )
-                return detail.report, DocumentUploadResult(
-                    document=existing_doc,
-                    duplicate_of_document_id=existing_doc.id,
-                    overwritten=False,
-                    job=job,
+                ),
+                None,
+            )
+
+        if existing_doc is not None and existing_doc.status == "ready":
+            linked = await self._repo.link_saved_document(
+                owner_user_id=owner_user_id,
+                run_id=detail.run.id,
+                document_id=existing_doc.id,
+                now=self._clock(),
+            )
+            job = None
+            if existing_doc.index_status not in {"indexed", "indexing"}:
+                existing_doc, job = await self._document_service.enqueue_index_document(
+                    owner_user_id=owner_user_id,
+                    kb_id=target_kb_id,
+                    doc_id=existing_doc.id,
                 )
+            return (linked or detail.report), DocumentUploadResult(
+                document=existing_doc,
+                duplicate_of_document_id=existing_doc.id,
+                overwritten=False,
+                job=job,
+            )
 
         markdown_doc = _render_diagnostic_case_markdown(detail)
         upload = await self._document_service.ingest_document(
             owner_user_id=owner_user_id,
             kb_id=target_kb_id,
-            filename=f"aiops-case-{detail.run.id}.md",
+            filename=case_filename,
             raw_bytes=markdown_doc.encode("utf-8"),
             mime_type="text/markdown",
             overwrite=False,

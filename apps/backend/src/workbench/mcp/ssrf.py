@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import posixpath
 import socket
 from collections.abc import Awaitable, Callable, Sequence
 from urllib.parse import SplitResult, urlsplit
@@ -57,6 +58,11 @@ async def validate_mcp_url(
             "VALIDATION_INVALID_ARGUMENT",
             "MCP URL must not embed credentials; use connection headers instead.",
         )
+    if _has_ambiguous_path(parsed.path):
+        raise AppError(
+            "VALIDATION_INVALID_ARGUMENT",
+            "MCP URL contains disallowed path traversal or encoded path delimiters.",
+        )
     try:
         port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError as exc:
@@ -94,16 +100,32 @@ async def validate_mcp_url(
     return normalized
 
 
+def _has_ambiguous_path(raw_path: str) -> bool:
+    """Reject backslashes, encoded slashes/dots, and dot segments before boundary checks."""
+    lowered = raw_path.lower()
+    if "\\" in raw_path or "%2f" in lowered or "%5c" in lowered or "%2e" in lowered:
+        return True
+    segments = raw_path.split("/")
+    return any(seg in {".", ".."} for seg in segments)
+
+
+def _normalize_url_path(raw_path: str) -> str:
+    if not raw_path:
+        return ""
+    norm = posixpath.normpath(raw_path)
+    return "" if norm == "/" else norm.rstrip("/")
+
+
 def _is_allowlisted(
     parsed_url: SplitResult,
     hostname: str,
     port: int,
     allowlist: Sequence[str],
 ) -> bool:
-    """Match allowlist strictly by normalized scheme, host, port, and path boundary."""
+    """Match allowlist strictly by normalized scheme, host, port, and canonical path boundary."""
     host_port = f"{hostname}:{port}"
     req_scheme = str(parsed_url.scheme).lower()
-    req_path = str(parsed_url.path or "")
+    req_path = _normalize_url_path(str(parsed_url.path or ""))
 
     for entry in allowlist:
         candidate = entry.strip()
@@ -127,7 +149,7 @@ def _is_allowlisted(
         if cand_port != port:
             continue
 
-        cand_path = cand.path.rstrip("/")
+        cand_path = _normalize_url_path(cand.path)
         if not cand_path:
             return True
         if req_path == cand_path or req_path.startswith(f"{cand_path}/"):

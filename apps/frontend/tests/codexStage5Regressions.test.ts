@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { extractAllowlistedFrontendConfig } from "../config/loadPublicConfig";
 import { ApiClient, apiClient } from "../src/api/client";
 import { streamSse } from "../src/api/sse";
+import { useAuthStore } from "../src/stores/auth";
 import { useChatStore } from "../src/stores/chat";
 import { clearRegisteredStoreResets } from "../src/stores/registry";
 
@@ -209,6 +210,52 @@ describe("Codex Stage 5 frontend P0/P1/P2 regressions", () => {
     try {
       await chat.sendMessage("check sop", sseFetch);
       expect(batchLengths).toEqual([200, 5]);
+    } finally {
+      reqSpy.mockRestore();
+    }
+  });
+
+  it("Gate1 P0-4: slow logout/restore finishing after a fresh login never wipes the new user", async () => {
+    const auth = useAuthStore();
+    auth.token = "tok_old";
+    let resolveLogout!: () => void;
+    const reqSpy = vi
+      .spyOn(apiClient, "request")
+      .mockImplementation(async (path: string) => {
+        if (path === "/auth/logout") {
+          await new Promise<void>((resolve) => {
+            resolveLogout = resolve;
+          });
+          return { revoked: true, revokedCount: 1 } as never;
+        }
+        if (path === "/auth/login") {
+          return {
+            accessToken: "tok_new_user",
+            tokenType: "Bearer",
+            expiresAt: "2026-01-10T00:00:00Z",
+            user: {
+              id: "usr_new",
+              email: "new@example.com",
+              displayName: "New User",
+              createdAt: "2026-01-05T00:00:00Z"
+            }
+          } as never;
+        }
+        return {} as never;
+      });
+
+    try {
+      const logoutPromise = auth.logout(false);
+      const loginOk = await auth.login("new@example.com", "Password123!");
+      expect(loginOk).toBe(true);
+      expect(auth.token).toBe("tok_new_user");
+
+      // Previous logout settles late -> MUST NOT clear newly logged-in session!
+      resolveLogout();
+      await logoutPromise;
+
+      expect(auth.token).toBe("tok_new_user");
+      expect(auth.user?.id).toBe("usr_new");
     } finally {
       reqSpy.mockRestore();
     }

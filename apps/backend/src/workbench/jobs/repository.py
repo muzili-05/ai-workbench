@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from workbench.storage.models import (
     BackgroundJobEventModel,
     BackgroundJobModel,
+    WorkflowRunModel,
     ensure_utc,
     optional_utc,
 )
@@ -355,6 +356,19 @@ class SqlAlchemyBackgroundJobRepository:
             )
             cancelled_row = (await session.execute(cancel_stmt)).scalar_one_or_none()
             if cancelled_row is not None:
+                await session.execute(
+                    sa.update(WorkflowRunModel)
+                    .where(
+                        WorkflowRunModel.job_id == cancelled_row.id,
+                        WorkflowRunModel.status.in_(("queued", "running")),
+                    )
+                    .values(
+                        status="cancelled",
+                        interrupt_payload_json=None,
+                        finished_at=now,
+                        updated_at=now,
+                    )
+                )
                 await _append_event_in_session(
                     session,
                     job_id=cancelled_row.id,
@@ -387,6 +401,21 @@ class SqlAlchemyBackgroundJobRepository:
             )
             failed_row = (await session.execute(fail_stmt)).scalar_one_or_none()
             if failed_row is not None:
+                # Synchronize any workflow run pinned to this exhausted job atomically so it
+                # never remains orphaned in 'running' state after max attempts expire.
+                await session.execute(
+                    sa.update(WorkflowRunModel)
+                    .where(
+                        WorkflowRunModel.job_id == failed_row.id,
+                        WorkflowRunModel.status.in_(("queued", "running")),
+                    )
+                    .values(
+                        status="failed",
+                        error_message=error_msg,
+                        finished_at=now,
+                        updated_at=now,
+                    )
+                )
                 await _append_event_in_session(
                     session,
                     job_id=failed_row.id,

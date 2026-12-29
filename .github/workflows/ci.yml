@@ -18,15 +18,15 @@ jobs:
         with:
           python-version: "3.11"
       - name: Sync dependencies
-        run: uv sync --frozen
+        run: uv sync --locked
       - name: Run Alembic migrations
-        run: uv run alembic upgrade head
+        run: uv run --frozen alembic upgrade head
       - name: Lint with Ruff
-        run: uv run ruff check .
+        run: uv run --frozen ruff check .
       - name: Typecheck with strict Pyright
-        run: uv run pyright
+        run: uv run --frozen pyright
       - name: Run pytest suite
-        run: uv run pytest -v
+        run: uv run --frozen pytest -v
 
   contracts-and-frontend:
     runs-on: ubuntu-latest

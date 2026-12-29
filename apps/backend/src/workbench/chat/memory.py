@@ -147,12 +147,16 @@ def build_compaction_prompt_with_boundary(
         line = f"[{msg.role}#{msg.sequence}] {msg.content.strip()}"
         if included_count > 0 and used_chars + len(line) > max_input_chars:
             break
+        truncated_first = False
         if included_count == 0 and len(line) > max_input_chars:
             line = line[:max_input_chars]
+            truncated_first = True
         transcript_lines.append(line)
         used_chars += len(line)
         last_included_seq = msg.sequence
         included_count += 1
+        if truncated_first:
+            break
     parts.append("【待合并的较早对话】\n" + "\n".join(transcript_lines))
     return "\n\n".join(parts), last_included_seq, included_count
 
@@ -172,6 +176,35 @@ def build_compaction_prompt(
     return prompt
 
 
+def fallback_extractive_summary_with_boundary(
+    *,
+    existing_summary: str,
+    messages_to_compact: Sequence[CompactableMessage],
+    max_chars: int = 2400,
+) -> tuple[str, int, int]:
+    """Deterministic prefix summary returning (summary, last_included_seq, included_count)."""
+    lines: list[str] = []
+    used = 0
+    if existing_summary.strip():
+        prefix = existing_summary.strip()[:1000]
+        lines.append(prefix)
+        used += len(prefix)
+
+    last_included_seq = 0
+    included_count = 0
+    for msg in messages_to_compact:
+        snippet = " ".join(msg.content.strip().split())[:160]
+        entry = f"- {msg.role}: {snippet}" if snippet else ""
+        if included_count > 0 and used + len(entry) + 1 > max_chars:
+            break
+        if entry:
+            lines.append(entry)
+            used += len(entry) + 1
+        last_included_seq = msg.sequence
+        included_count += 1
+    return "\n".join(lines)[:max_chars], last_included_seq, included_count
+
+
 def fallback_extractive_summary(
     *,
     existing_summary: str,
@@ -179,15 +212,12 @@ def fallback_extractive_summary(
     max_chars: int = 2400,
 ) -> str:
     """Deterministic fallback summary when compaction LLM is unconfigured or errors out."""
-    lines: list[str] = []
-    if existing_summary.strip():
-        lines.append(existing_summary.strip()[:1000])
-    for msg in messages_to_compact[-12:]:
-        snippet = " ".join(msg.content.strip().split())[:160]
-        if snippet:
-            lines.append(f"- {msg.role}: {snippet}")
-    combined = "\n".join(lines)
-    return combined[:max_chars]
+    summary, _last_seq, _count = fallback_extractive_summary_with_boundary(
+        existing_summary=existing_summary,
+        messages_to_compact=messages_to_compact,
+        max_chars=max_chars,
+    )
+    return summary
 
 
 def build_memory_state(

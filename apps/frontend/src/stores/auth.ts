@@ -40,6 +40,7 @@ export const useAuthStore = defineStore("auth", () => {
   const errorMessage = ref<string | null>(null);
 
   let unauthorizedHook: (() => void) | null = null;
+  let authOpSeq = 0;
 
   const isAuthenticated = computed(() => Boolean(token.value && user.value));
 
@@ -59,6 +60,7 @@ export const useAuthStore = defineStore("auth", () => {
       getToken: () => token.value,
       onUnauthorized: () => {
         const hadToken = Boolean(token.value);
+        authOpSeq += 1;
         clearSessionState();
         if (hadToken) {
           unauthorizedHook?.();
@@ -68,31 +70,46 @@ export const useAuthStore = defineStore("auth", () => {
   }
 
   async function restoreSession(): Promise<boolean> {
+    const opSeq = ++authOpSeq;
+    const startEpoch = apiClient.getSessionEpoch();
     if (!token.value) {
-      initialized.value = true;
+      if (opSeq === authOpSeq) {
+        initialized.value = true;
+      }
       return false;
     }
     loading.value = true;
     try {
       const me = await endpoints.auth.me();
+      if (opSeq !== authOpSeq || apiClient.getSessionEpoch() !== startEpoch) {
+        return false;
+      }
       user.value = me.user;
       session.value = me.session;
       initialized.value = true;
       return true;
     } catch {
-      clearSessionState();
-      initialized.value = true;
+      if (opSeq === authOpSeq && apiClient.getSessionEpoch() === startEpoch) {
+        clearSessionState();
+        initialized.value = true;
+      }
       return false;
     } finally {
-      loading.value = false;
+      if (opSeq === authOpSeq) {
+        loading.value = false;
+      }
     }
   }
 
   async function login(email: string, password: string): Promise<boolean> {
+    const opSeq = ++authOpSeq;
     loading.value = true;
     errorMessage.value = null;
     try {
       const resp = await endpoints.auth.login({ email: email.trim(), password });
+      if (opSeq !== authOpSeq) {
+        return false;
+      }
       apiClient.advanceSessionEpoch();
       resetAllStores();
       token.value = resp.accessToken;
@@ -101,10 +118,14 @@ export const useAuthStore = defineStore("auth", () => {
       initialized.value = true;
       return true;
     } catch (err: unknown) {
-      errorMessage.value = err instanceof ApiClientError ? err.message : "登录失败，请检查凭证";
+      if (opSeq === authOpSeq) {
+        errorMessage.value = err instanceof ApiClientError ? err.message : "登录失败，请检查凭证";
+      }
       return false;
     } finally {
-      loading.value = false;
+      if (opSeq === authOpSeq) {
+        loading.value = false;
+      }
     }
   }
 
@@ -113,6 +134,7 @@ export const useAuthStore = defineStore("auth", () => {
     password: string,
     displayName: string
   ): Promise<boolean> {
+    const opSeq = ++authOpSeq;
     loading.value = true;
     errorMessage.value = null;
     try {
@@ -121,6 +143,9 @@ export const useAuthStore = defineStore("auth", () => {
         password,
         displayName: displayName.trim()
       });
+      if (opSeq !== authOpSeq) {
+        return false;
+      }
       apiClient.advanceSessionEpoch();
       resetAllStores();
       token.value = resp.accessToken;
@@ -129,16 +154,22 @@ export const useAuthStore = defineStore("auth", () => {
       initialized.value = true;
       return true;
     } catch (err: unknown) {
-      errorMessage.value = err instanceof ApiClientError ? err.message : "注册失败，请检查输入";
+      if (opSeq === authOpSeq) {
+        errorMessage.value = err instanceof ApiClientError ? err.message : "注册失败，请检查输入";
+      }
       return false;
     } finally {
-      loading.value = false;
+      if (opSeq === authOpSeq) {
+        loading.value = false;
+      }
     }
   }
 
   async function logout(allDevices = false): Promise<void> {
+    const opSeq = ++authOpSeq;
+    const hadToken = Boolean(token.value);
     try {
-      if (token.value) {
+      if (hadToken) {
         if (allDevices) {
           await endpoints.auth.logoutAll();
         } else {
@@ -146,9 +177,11 @@ export const useAuthStore = defineStore("auth", () => {
         }
       }
     } catch {
-      // Always clear local session state even if server revoke fails
+      // Always clear local session state for this logout op even if server revoke fails
     } finally {
-      clearSessionState();
+      if (opSeq === authOpSeq) {
+        clearSessionState();
+      }
     }
   }
 

@@ -134,6 +134,7 @@ async def cancel_job(
         await container.workflow_engine.cancel_run(
             owner_user_id=user.id,
             run_id=existing.resource_id,
+            expected_job_id=existing.id,
         )
         refreshed = await container.job_repository.get(owner_user_id=user.id, job_id=job_id)
         return success_response(request, serialize_job(refreshed or existing))
