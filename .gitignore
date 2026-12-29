@@ -9,6 +9,8 @@ Thumbs.db
 .env.*
 config/project.json
 config/user.project.json
+**/project.demo.json
+**/.ai-workbench-demo-sandbox
 
 # Python / uv
 .venv/

@@ -535,7 +535,14 @@ class AiopsDiagnosisWorkflow:
                         },
                     )
                     new_evidence.append(
-                        _evidence_brief(ev.id, ev.source_type, ev.title, ev.summary)
+                        _evidence_brief(
+                            ev.id,
+                            ev.source_type,
+                            ev.title,
+                            ev.summary,
+                            knowledge_type=hit.knowledge_type,
+                            is_hit=True,
+                        )
                     )
                     summaries.append(f"[{hit.filename}] {hit.excerpt[:140]}")
                 output_summary = f"命中 {len(result.hits)} 条知识片段: " + " | ".join(summaries[:2])
@@ -549,7 +556,9 @@ class AiopsDiagnosisWorkflow:
                     summary=f"查询 '{query[:80]}' 在知识库中无匹配文档。",
                     payload={"query": query, "hitCount": 0},
                 )
-                new_evidence.append(_evidence_brief(ev.id, ev.source_type, ev.title, ev.summary))
+                new_evidence.append(
+                    _evidence_brief(ev.id, ev.source_type, ev.title, ev.summary, is_hit=False)
+                )
 
             await self._chat_repo.finish_tool_audit(
                 audit_id=audit_id,
@@ -923,13 +932,21 @@ def _evidence_brief(
     source_type: str,
     title: str,
     summary: str,
+    *,
+    knowledge_type: str | None = None,
+    is_hit: bool | None = None,
 ) -> dict[str, Any]:
-    return {
+    brief: dict[str, Any] = {
         "evidenceId": evidence_id,
         "sourceType": source_type,
         "title": title,
         "summary": summary[:400],
     }
+    if knowledge_type is not None:
+        brief["knowledgeType"] = knowledge_type
+    if is_hit is not None:
+        brief["isHit"] = is_hit
+    return brief
 
 
 def _build_initial_query(state: AiopsWorkflowState) -> str:
@@ -1040,12 +1057,19 @@ def _build_fallback_remediation(state: AiopsWorkflowState) -> list[str]:
     kb_hits = [
         item
         for item in state["evidence_items"]
-        if item.get("sourceType") == "knowledge" and "无命中" not in str(item.get("title") or "")
+        if item.get("sourceType") == "knowledge" and item.get("isHit") is True
     ]
     if kb_hits:
         top = kb_hits[0]
+        ktype = str(top.get("knowledgeType") or "").strip().lower()
+        if ktype == "sop":
+            kind_label = "SOP 手册"
+        elif ktype == "diagnostic-case":
+            kind_label = "历史诊断案例"
+        else:
+            kind_label = "知识文档"
         snippet = " ".join(str(top.get("summary") or "").split())[:140]
-        steps.append(f"优先对照已命中手册「{top['title']}」执行核查与处置：{snippet}")
+        steps.append(f"优先对照已命中{kind_label}「{top['title']}」执行核查与处置：{snippet}")
     steps.append(f"核查 {svc} 最近变更、资源水位（CPU/内存/连接池/队列积压）及上游依赖错误率。")
     steps.append("完成隔离、扩容或死信重放后，持续观测 Prometheus 对应告警指标回落并沉淀案例。")
     return steps

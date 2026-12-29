@@ -23,7 +23,7 @@
 
 ![AI Workbench AIOps 真实演示](docs/media/aiops-live-demo.gif)
 
-> 完整高清 H.264 演示视频：[`docs/media/aiops-live-demo.mp4`](docs/media/aiops-live-demo.mp4)
+> 完整 H.264 演示视频（`1120×736`）：[`docs/media/aiops-live-demo.mp4`](docs/media/aiops-live-demo.mp4)
 
 ---
 
@@ -83,7 +83,7 @@ cd ai-workbench
 - **抗崩溃持久化编排**：SQLite（WAL / FK / `UnitOfWork`）+ 原子租约抢占任务引擎 + LangGraph `AsyncSqliteSaver` 断点恢复、`expected_lease_owner` 租约围栏防脑裂，以及 `interrupt()` / `Command(resume=...)` 人工交互暂停恢复。
 - **端到端安全隔离**：纯本地 JSON 配置隔离（不读 `.env`）、Vite 构建期白名单防后端密钥泄露、异步 Argon2 密码哈希、SHA-256 Session Token、前端 `sessionEpoch` + `authOpSeq` 防止登出/401 跨账号状态污染。
 - **面向真实生产系统联动**：内置 [`integrations/resumeai/`](./integrations/resumeai/README.md) 联调包，直接对接生产级 Java 服务 [`muzili-05/ResumeAI`](https://github.com/muzili-05/ResumeAI) 的 Prometheus 指标告警规则、4 份排障 SOP 手册与多进程 HTTP 实测脚本。
-- **严格契约与持续集成**：前后端共享 `@workbench/api-contracts` + [`openapi.json`](./packages/api-contracts/openapi.json) 零漂移校验，GitHub Actions CI 全自动验证后端（Ruff / Strict Pyright / 77 项 pytest / 多进程实测）、契约（6 项）与前端（`vue-tsc` / 15 项 Vitest / Vite 生产构建）。
+- **严格契约与持续集成**：前后端共享 `@workbench/api-contracts` + [`openapi.json`](./packages/api-contracts/openapi.json) 零漂移校验，GitHub Actions CI 全自动验证后端（Ruff / Strict Pyright / 78 项 pytest / 多进程实测）、契约（6 项）与前端（`vue-tsc` / 16 项 Vitest / Vite 生产构建）。
 
 ---
 

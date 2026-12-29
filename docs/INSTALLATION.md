@@ -24,11 +24,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\demo.ps1
 ```
 
 Useful demo flags:
-- `--reset` — wipe `apps/backend/var/demo/` and re-seed fresh demo data
+- `--reset` — wipe managed demo DB/blobs/logs inside the verified sandbox directory and re-seed fresh demo data
 - `--api-port 8000 --frontend-port 5173 --prom-port 9099` — override default local ports
 - `--backend-only` — run simulated Prometheus + FastAPI backend without Vite
+- `--inherit-user-llm` — explicitly opt in to inherit the `llm` section from `config/user.project.json`
 
-> Note: If you already populated `config/user.project.json` with an LLM API key, the demo sandbox automatically inherits it to run live LLM planning/replanning/reporting; otherwise it runs 100% offline using FTS5 BM25 and deterministic SOP-grounded diagnosis.
+> Note: By default, the demo sandbox runs **100% offline with zero secrets** using FTS5 BM25 and deterministic SOP-grounded diagnosis. Pass `--inherit-user-llm` only if you want the sandbox to use your local LLM key from `config/user.project.json`.
 
 ---
 

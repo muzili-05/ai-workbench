@@ -23,7 +23,7 @@ Watch the full end-to-end flow running live on the zero-config demo sandbox (Sim
 
 ![AI Workbench AIOps Live Demo](docs/media/aiops-live-demo.gif)
 
-> Full HD H.264 walkthrough video: [`docs/media/aiops-live-demo.mp4`](docs/media/aiops-live-demo.mp4)
+> Recorded H.264 walkthrough video (`1120×736`): [`docs/media/aiops-live-demo.mp4`](docs/media/aiops-live-demo.mp4)
 
 ---
 
@@ -83,7 +83,7 @@ Supports official MCP SDK (`sse` and `streamable_http`) with strict SSRF private
 - **Crash-Resumable Durable Engine**: SQLite (WAL + FK + `UnitOfWork`) + atomic `UPDATE ... RETURNING` job leases + LangGraph `AsyncSqliteSaver` with lease-owner fencing (prevents split-brain writes on lease expiry) and `interrupt()` / `Command(resume=...)` human-in-the-loop pause & resume.
 - **Zero-Leakage Configuration & Auth**: Pure local JSON config (`config/project.json` + `config/user.project.json`, gitignored), build-time Vite allowlist exposing only `{ title, apiBaseUrl }`, async Argon2 password hashing, SHA-256 session tokens with TTL, and frontend `sessionEpoch` + `authOpSeq` isolation across logouts and 401s.
 - **Real Production Service Integration Ready**: Ships with [`integrations/resumeai/`](./integrations/resumeai/README.md) — Prometheus alerting rules, 4 SOP runbooks, and a multi-process live HTTP integration verifier (`verify_live_integration.py`) aligned with [`muzili-05/ResumeAI`](https://github.com/muzili-05/ResumeAI).
-- **Contract-Tested End-to-End**: Shared `@workbench/api-contracts` TypeScript package + committed [`openapi.json`](./packages/api-contracts/openapi.json) drift guard + GitHub Actions CI verifying backend (`ruff`, strict `pyright`, 77 `pytest` cases, live multi-process verifier), contracts (6 tests), and Vue 3 frontend (`vue-tsc`, 15 `vitest` cases, production Vite build).
+- **Contract-Tested End-to-End**: Shared `@workbench/api-contracts` TypeScript package + committed [`openapi.json`](./packages/api-contracts/openapi.json) drift guard + GitHub Actions CI verifying backend (`ruff`, strict `pyright`, 78 `pytest` cases, live multi-process verifier), contracts (6 tests), and Vue 3 frontend (`vue-tsc`, 16 `vitest` cases, production Vite build).
 
 ---
 
@@ -112,7 +112,7 @@ infra/
 - **Real Service Integration Guide (ResumeAI + Prometheus)**: [integrations/resumeai/README.md](./integrations/resumeai/README.md)
 - **Run All Checks Locally**:
   ```bash
-  # Backend (Ruff, strict Pyright, Alembic + 77 pytest tests, live multi-process E2E)
+  # Backend (Ruff, strict Pyright, Alembic + 78 pytest tests, live multi-process E2E)
   cd apps/backend
   uv sync --locked
   uv run --frozen ruff check .

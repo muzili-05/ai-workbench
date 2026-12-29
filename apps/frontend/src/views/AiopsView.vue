@@ -145,7 +145,7 @@ async function handleSaveToKnowledge(): Promise<void> {
           :class="{ primary: aiops.activeDetail?.run.id === run.id }"
           @click="aiops.selectRun(run.id)"
         >
-          <span class="wb-truncate">{{ run.title }}</span>
+          <span class="wb-truncate" style="overflow-wrap: anywhere">{{ run.title }}</span>
           <span
             class="wb-pill"
             :class="run.status === 'succeeded' ? 'ok' : run.status === 'failed' ? 'danger' : 'warn'"
@@ -157,8 +157,10 @@ async function handleSaveToKnowledge(): Promise<void> {
 
       <section v-if="aiops.activeDetail" class="wb-card wb-stack">
         <div class="wb-row" style="justify-content: space-between">
-          <div>
-            <h2 style="margin: 0; font-size: 1.05rem">{{ aiops.activeDetail.run.title }}</h2>
+          <div style="min-width: 0">
+            <h2 style="margin: 0; font-size: 1.05rem; overflow-wrap: anywhere">
+              {{ aiops.activeDetail.run.title }}
+            </h2>
             <div class="wb-muted">
               Run: {{ aiops.activeDetail.run.id }} · 状态: {{ aiops.activeDetail.run.status }}
               <span v-if="aiops.streamingRunId === aiops.activeDetail.run.id"> · SSE 实时追踪中</span>

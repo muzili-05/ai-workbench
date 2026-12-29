@@ -23,6 +23,22 @@ export default defineConfig({
   },
   server: {
     host: "127.0.0.1",
-    port: 5173
+    port: 5173,
+    fs: {
+      strict: true,
+      allow: [
+        frontendDir,
+        path.resolve(repoRoot, "packages", "api-contracts"),
+        path.resolve(repoRoot, "node_modules")
+      ],
+      deny: [
+        ".env",
+        ".env.*",
+        "*.{crt,pem}",
+        "**/config/**",
+        "**/var/**",
+        "**/*project*.json"
+      ]
+    }
   }
 });

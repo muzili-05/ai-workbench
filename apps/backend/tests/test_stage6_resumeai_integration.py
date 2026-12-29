@@ -279,7 +279,7 @@ async def test_resumeai_live_prometheus_http_to_aiops_diagnosis_and_case_loop(
 
 
 def test_one_click_demo_sandbox_seed_only_runs_cleanly(tmp_path: Path) -> None:
-    """Ensure the one-click demo sandbox script boots, migrates, seeds 4 SOPs, and exits 0."""
+    """Ensure the demo sandbox seeds offline with zero API keys, succeeds with report, and exits."""
     demo_dir = tmp_path / "demo_sandbox_test"
     api_port = _find_free_port()
     prom_port = _find_free_port()
@@ -306,4 +306,60 @@ def test_one_click_demo_sandbox_seed_only_runs_cleanly(tmp_path: Path) -> None:
     assert output_json["ok"] is True
     assert output_json["uploadedSops"] == 4
     assert output_json["sampleRunId"]
+    assert output_json["sampleRunStatus"] == "succeeded"
+    assert output_json["hasSampleReport"] is True
+    assert (demo_dir / ".ai-workbench-demo-sandbox").is_file()
+    demo_cfg = json.loads((demo_dir / "project.demo.json").read_text(encoding="utf-8"))
+    assert demo_cfg["llm"]["apiKey"] == ""
+
+
+def test_demo_sandbox_reset_refuses_unmarked_dir_and_port_conflicts(tmp_path: Path) -> None:
+    """Ensure --reset never wipes an unmarked directory and rejects duplicate/invalid ports."""
+    foreign_dir = tmp_path / "unrelated_user_data"
+    foreign_dir.mkdir()
+    precious = foreign_dir / "keep_me.txt"
+    precious.write_text("important-user-data", encoding="utf-8")
+
+    reset_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "demo_sandbox.py"),
+            "--seed-only",
+            "--reset",
+            "--demo-dir",
+            str(foreign_dir),
+            "--api-port",
+            str(_find_free_port()),
+            "--prom-port",
+            str(_find_free_port()),
+        ],
+        cwd=REPO_ROOT / "apps" / "backend",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert reset_proc.returncode != 0
+    assert precious.exists() and precious.read_text(encoding="utf-8") == "important-user-data"
+
+    dup_port = _find_free_port()
+    conflict_proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "demo_sandbox.py"),
+            "--seed-only",
+            "--demo-dir",
+            str(tmp_path / "conflict_demo"),
+            "--api-port",
+            str(dup_port),
+            "--prom-port",
+            str(dup_port),
+        ],
+        cwd=REPO_ROOT / "apps" / "backend",
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert conflict_proc.returncode != 0
 

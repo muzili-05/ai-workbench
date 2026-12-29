@@ -35,6 +35,21 @@ DEMO_PASSWORD = "DemoPass123!"
 DEMO_DISPLAY_NAME = "Demo SRE"
 DEMO_KB_NAME = "ResumeAI 线上 SOP 与案例库"
 
+SANDBOX_MARKER = ".ai-workbench-demo-sandbox"
+MANAGED_SANDBOX_FILES: tuple[str, ...] = (
+    "workbench_demo.sqlite3",
+    "workbench_demo.sqlite3-wal",
+    "workbench_demo.sqlite3-shm",
+    "checkpoints_demo.sqlite3",
+    "checkpoints_demo.sqlite3-wal",
+    "checkpoints_demo.sqlite3-shm",
+    "project.demo.json",
+    "backend.log",
+    "frontend.log",
+    SANDBOX_MARKER,
+)
+MANAGED_SANDBOX_DIRS: tuple[str, ...] = ("blobs",)
+
 DEMO_ACTIVE_ALERTS: dict[str, Any] = {
     "status": "success",
     "data": {
@@ -146,6 +161,31 @@ def _start_demo_prometheus(port: int) -> ThreadingHTTPServer:
     return server
 
 
+def _validate_ports(
+    *,
+    prom_port: int,
+    api_port: int,
+    frontend_port: int,
+    check_frontend: bool,
+) -> None:
+    ports: list[tuple[str, int]] = [
+        ("simulated Prometheus", prom_port),
+        ("FastAPI backend", api_port),
+    ]
+    if check_frontend:
+        ports.append(("Vue 3 Vite frontend", frontend_port))
+
+    seen: dict[int, str] = {}
+    for label, port in ports:
+        if not (1 <= port <= 65535):
+            raise ValueError(f"Invalid port for {label}: {port} (must be between 1 and 65535).")
+        if port in seen:
+            raise ValueError(
+                f"Port conflict: {label} and {seen[port]} cannot share port {port}."
+            )
+        seen[port] = label
+
+
 def _check_port_free(port: int, name: str) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         if sock.connect_ex(("127.0.0.1", port)) == 0:
@@ -155,14 +195,71 @@ def _check_port_free(port: int, name: str) -> None:
             )
 
 
+def _write_private_text(path: Path, content: str) -> None:
+    """Create or replace a file atomically with restrictive permissions (0o600 on POSIX)."""
+    if path.is_symlink():
+        raise RuntimeError(f"Refusing to write through symlink: {path}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | int(getattr(os, "O_NOFOLLOW", 0))
+    fd = os.open(str(path), flags, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+    if os.name != "nt":
+        path.chmod(0o600)
+
+
+def _safe_reset_demo_dir(raw_demo_dir: Path) -> Path:
+    """Reset only managed demo artifacts inside a verified sandbox directory."""
+    if raw_demo_dir.is_symlink():
+        raise RuntimeError(f"Refusing to --reset symlink path: {raw_demo_dir}")
+    demo_dir = raw_demo_dir.resolve()
+    if demo_dir in {REPO_ROOT.resolve(), BACKEND_DIR.resolve()} or demo_dir.parent == demo_dir:
+        raise RuntimeError(f"Refusing to --reset unsafe directory: {demo_dir}")
+    if not demo_dir.exists():
+        return demo_dir
+    if not demo_dir.is_dir():
+        raise RuntimeError(f"Refusing to --reset non-directory path: {demo_dir}")
+
+    marker = demo_dir / SANDBOX_MARKER
+    existing_entries = list(demo_dir.iterdir())
+    if existing_entries and (not marker.exists() or marker.is_symlink()):
+        raise RuntimeError(
+            f"Refusing to --reset '{demo_dir}': directory is non-empty and lacks "
+            f"sandbox marker '{SANDBOX_MARKER}'."
+        )
+
+    for filename in MANAGED_SANDBOX_FILES:
+        target = demo_dir / filename
+        if target.is_symlink():
+            raise RuntimeError(f"Refusing to remove symlink inside sandbox: {target}")
+        if target.exists():
+            target.unlink()
+
+    for dirname in MANAGED_SANDBOX_DIRS:
+        target_dir = demo_dir / dirname
+        if target_dir.is_symlink():
+            raise RuntimeError(f"Refusing to remove symlink directory inside sandbox: {target_dir}")
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+
+    return demo_dir
+
+
 def _prepare_demo_config(
     *,
     demo_dir: Path,
     api_port: int,
     frontend_port: int,
     prom_port: int,
+    inherit_user_llm: bool = False,
 ) -> tuple[Path, Path]:
+    if demo_dir.is_symlink():
+        raise RuntimeError(f"Refusing to use symlink as demo directory: {demo_dir}")
     demo_dir.mkdir(parents=True, exist_ok=True)
+    marker = demo_dir / SANDBOX_MARKER
+    if marker.is_symlink():
+        raise RuntimeError(f"Refusing to write symlink sandbox marker: {marker}")
+    marker.write_text("ai-workbench-demo-sandbox\n", encoding="utf-8")
+
     db_file = demo_dir / "workbench_demo.sqlite3"
     checkpoint_file = demo_dir / "checkpoints_demo.sqlite3"
     blob_dir = demo_dir / "blobs"
@@ -171,21 +268,22 @@ def _prepare_demo_config(
     cfg: dict[str, Any] = json.loads(
         (REPO_ROOT / "config" / "project.template.json").read_text(encoding="utf-8")
     )
-    user_override = REPO_ROOT / "config" / "user.project.json"
-    if user_override.exists():
-        try:
-            loaded_override: Any = json.loads(user_override.read_text(encoding="utf-8"))
-            if isinstance(loaded_override, dict):
-                override_map = cast(dict[str, Any], loaded_override)
-                llm_override = override_map.get("llm")
-                if isinstance(llm_override, dict):
-                    # Inherit optional LLM settings only; keep sandbox DB/alerts/UI isolated.
-                    cfg["llm"] = _deep_merge(
-                        cast(dict[str, Any], cfg["llm"]),
-                        cast(dict[str, Any], llm_override),
-                    )
-        except Exception:
-            pass
+    if inherit_user_llm:
+        user_override = REPO_ROOT / "config" / "user.project.json"
+        if user_override.exists():
+            try:
+                loaded_override: Any = json.loads(user_override.read_text(encoding="utf-8"))
+                if isinstance(loaded_override, dict):
+                    override_map = cast(dict[str, Any], loaded_override)
+                    llm_override = override_map.get("llm")
+                    if isinstance(llm_override, dict):
+                        # Opt-in LLM settings only; keep sandbox DB/alerts/UI isolated.
+                        cfg["llm"] = _deep_merge(
+                            cast(dict[str, Any], cfg["llm"]),
+                            cast(dict[str, Any], llm_override),
+                        )
+            except Exception:
+                pass
 
     cfg["backend"]["host"] = "127.0.0.1"
     cfg["backend"]["port"] = api_port
@@ -213,9 +311,7 @@ def _prepare_demo_config(
         "maxReplanRounds": 2,
         "maxPlanSteps": 4,
     }
-    cfg_file.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-    if os.name != "nt":
-        cfg_file.chmod(0o600)
+    _write_private_text(cfg_file, json.dumps(cfg, ensure_ascii=False, indent=2))
     return cfg_file, db_file
 
 
@@ -340,36 +436,68 @@ def _seed_demo_workspace(base_url: str) -> dict[str, Any]:
 
         # 5. Seed 1 completed diagnosis (Bulkhead Busy) while leaving DLQ alert ready to click.
         runs = client.get("/aiops/diagnostics", headers=headers).json()["data"]["items"]
-        sample_run_id: str | None = runs[0]["id"] if runs else None
-        if not runs:
+        sample_run_id: str | None = None
+        sample_status: str | None = None
+        has_report = False
+
+        for existing in runs:
+            if existing.get("status") != "succeeded":
+                continue
+            detail_resp = client.get(f"/aiops/diagnostics/{existing['id']}", headers=headers)
+            detail_resp.raise_for_status()
+            existing_detail = detail_resp.json()["data"]
+            if existing_detail.get("report") is not None:
+                sample_run_id = existing["id"]
+                sample_status = "succeeded"
+                has_report = True
+                break
+
+        if sample_run_id is None:
             alerts = client.get("/aiops/alerts/active", headers=headers).json()["data"]["alerts"]
             bulkhead = next(
                 (a for a in alerts if a["name"] == "ResumeAiClientBulkheadBusy"),
                 alerts[0] if alerts else None,
             )
-            if bulkhead is not None:
-                diag = client.post(
-                    "/aiops/diagnostics",
-                    headers=headers,
-                    json={"alert": bulkhead},
+            if bulkhead is None:
+                raise RuntimeError("No simulated Prometheus alerts returned during demo seeding.")
+            diag = client.post(
+                "/aiops/diagnostics",
+                headers=headers,
+                json={"alert": bulkhead},
+            )
+            diag.raise_for_status()
+            sample_run_id = diag.json()["data"]["run"]["id"]
+            deadline = time.monotonic() + 25.0
+            final_detail: dict[str, Any] | None = None
+            while time.monotonic() < deadline:
+                detail_resp = client.get(f"/aiops/diagnostics/{sample_run_id}", headers=headers)
+                detail_resp.raise_for_status()
+                detail = detail_resp.json()["data"]
+                status = str(detail["run"]["status"])
+                if status in {"succeeded", "failed", "cancelled"}:
+                    final_detail = detail
+                    sample_status = status
+                    break
+                time.sleep(0.1)
+            if final_detail is None:
+                raise RuntimeError(f"Sample diagnosis {sample_run_id} timed out during seeding.")
+            if sample_status != "succeeded":
+                raise RuntimeError(
+                    f"Sample diagnosis {sample_run_id} ended with status '{sample_status}'."
                 )
-                diag.raise_for_status()
-                sample_run_id = diag.json()["data"]["run"]["id"]
-                deadline = time.monotonic() + 25.0
-                while time.monotonic() < deadline:
-                    detail = client.get(
-                        f"/aiops/diagnostics/{sample_run_id}",
-                        headers=headers,
-                    ).json()["data"]
-                    if detail["run"]["status"] in {"succeeded", "failed", "cancelled"}:
-                        break
-                    time.sleep(0.1)
+            has_report = final_detail.get("report") is not None
+            if not has_report:
+                raise RuntimeError(
+                    f"Sample diagnosis {sample_run_id} succeeded without a generated report."
+                )
 
         return {
             "ok": True,
             "kbId": kb_id,
             "uploadedSops": uploaded_count,
             "sampleRunId": sample_run_id,
+            "sampleRunStatus": sample_status,
+            "hasSampleReport": has_report,
         }
 
 
@@ -395,11 +523,52 @@ def _terminate_process_tree(proc: subprocess.Popen[str] | None) -> None:
         except subprocess.TimeoutExpired:
             proc.kill()
         return
-    proc.terminate()
+
+    killpg = getattr(os, "killpg", None)
+    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
+    if callable(killpg):
+        try:
+            killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            return
+    else:
+        proc.terminate()
     try:
         proc.wait(timeout=5.0)
     except subprocess.TimeoutExpired:
-        proc.kill()
+        if callable(killpg):
+            try:
+                killpg(proc.pid, sigkill)
+            except ProcessLookupError:
+                return
+        else:
+            proc.kill()
+        proc.wait(timeout=5.0)
+
+
+def _wait_frontend_ready(
+    frontend_port: int,
+    *,
+    frontend_proc: subprocess.Popen[str],
+    frontend_log_path: Path,
+    timeout_seconds: float = 25.0,
+) -> None:
+    deadline = time.monotonic() + timeout_seconds
+    url = f"http://127.0.0.1:{frontend_port}/"
+    while time.monotonic() < deadline:
+        if frontend_proc.poll() is not None:
+            raise RuntimeError(f"Demo frontend exited early; see {frontend_log_path}")
+        try:
+            resp = httpx.get(url, timeout=2.0)
+            if resp.status_code == 200 and '<div id="app">' in resp.text:
+                return
+        except httpx.HTTPError:
+            pass
+        time.sleep(0.25)
+    raise RuntimeError(
+        f"Demo frontend at {url} did not serve the AI Workbench SPA within {timeout_seconds}s; "
+        f"see {frontend_log_path}"
+    )
 
 
 def main() -> None:
@@ -408,7 +577,16 @@ def main() -> None:
     parser.add_argument("--frontend-port", type=int, default=5173)
     parser.add_argument("--prom-port", type=int, default=9099)
     parser.add_argument("--demo-dir", type=Path, default=BACKEND_DIR / "var" / "demo")
-    parser.add_argument("--reset", action="store_true", help="Reset demo SQLite DB and blobs")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Reset managed demo DB, blobs, and logs inside a verified demo directory",
+    )
+    parser.add_argument(
+        "--inherit-user-llm",
+        action="store_true",
+        help="Opt in to inherit the llm section from config/user.project.json",
+    )
     parser.add_argument("--backend-only", action="store_true", help="Skip Vite dev server")
     parser.add_argument(
         "--seed-only",
@@ -417,15 +595,21 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    demo_dir = args.demo_dir.resolve()
-    if args.reset and demo_dir.exists():
-        if demo_dir in {REPO_ROOT.resolve(), BACKEND_DIR.resolve()} or demo_dir.parent == demo_dir:
-            raise RuntimeError(f"Refusing to --reset unsafe directory: {demo_dir}")
-        shutil.rmtree(demo_dir)
+    check_frontend = not args.backend_only and not args.seed_only
+    _validate_ports(
+        prom_port=args.prom_port,
+        api_port=args.api_port,
+        frontend_port=args.frontend_port,
+        check_frontend=check_frontend,
+    )
+
+    if args.demo_dir.is_symlink():
+        raise RuntimeError(f"Refusing to use symlink as demo directory: {args.demo_dir}")
+    demo_dir = _safe_reset_demo_dir(args.demo_dir) if args.reset else args.demo_dir.resolve()
 
     _check_port_free(args.prom_port, "simulated Prometheus")
     _check_port_free(args.api_port, "FastAPI backend")
-    if not args.backend_only and not args.seed_only:
+    if check_frontend:
         _check_port_free(args.frontend_port, "Vue 3 Vite frontend")
 
     prom_server = _start_demo_prometheus(args.prom_port)
@@ -434,6 +618,7 @@ def main() -> None:
         api_port=args.api_port,
         frontend_port=args.frontend_port,
         prom_port=args.prom_port,
+        inherit_user_llm=args.inherit_user_llm,
     )
     _run_migrations(db_file)
 
@@ -441,6 +626,7 @@ def main() -> None:
     frontend_log = (demo_dir / "frontend.log").open("w", encoding="utf-8")
     backend_proc: subprocess.Popen[str] | None = None
     frontend_proc: subprocess.Popen[str] | None = None
+    posix_group_kwargs: dict[str, Any] = {"start_new_session": True} if os.name != "nt" else {}
 
     boot_code = (
         "import sys, uvicorn; "
@@ -455,6 +641,7 @@ def main() -> None:
             stdout=backend_log,
             stderr=subprocess.STDOUT,
             text=True,
+            **posix_group_kwargs,
         )
         base_url = f"http://127.0.0.1:{args.api_port}"
         _wait_ready(base_url, backend_proc=backend_proc)
@@ -480,31 +667,20 @@ def main() -> None:
                     "127.0.0.1",
                     "--port",
                     str(args.frontend_port),
+                    "--strictPort",
                 ],
                 cwd=REPO_ROOT,
                 env=frontend_env,
                 stdout=frontend_log,
                 stderr=subprocess.STDOUT,
                 text=True,
+                **posix_group_kwargs,
             )
-            # Wait for Vite dev server port to accept connections (fail fast if process exits).
-            deadline = time.monotonic() + 25.0
-            frontend_ready = False
-            while time.monotonic() < deadline:
-                if frontend_proc.poll() is not None:
-                    raise RuntimeError(
-                        f"Demo frontend exited early; see {demo_dir / 'frontend.log'}"
-                    )
-                with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                    if s.connect_ex(("127.0.0.1", args.frontend_port)) == 0:
-                        frontend_ready = True
-                        break
-                time.sleep(0.25)
-            if not frontend_ready:
-                raise RuntimeError(
-                    f"Demo frontend did not listen on :{args.frontend_port}; "
-                    f"see {demo_dir / 'frontend.log'}"
-                )
+            _wait_frontend_ready(
+                args.frontend_port,
+                frontend_proc=frontend_proc,
+                frontend_log_path=demo_dir / "frontend.log",
+            )
 
         print("\n============================================================")
         print("  AI Workbench + AIOps Demo Sandbox is READY!")

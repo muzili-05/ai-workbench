@@ -4,6 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+import { isFileServingAllowed, resolveConfig } from "vite";
 
 import {
   extractAllowlistedFrontendConfig,
@@ -82,5 +83,28 @@ describe("Vite build-time public frontend config allowlist", () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
+  });
+
+  it("forbids Vite dev server from serving project/user/demo JSON config files", async () => {
+    const testDir = path.dirname(fileURLToPath(import.meta.url));
+    const frontendDir = path.resolve(testDir, "..");
+    const repoRoot = path.resolve(frontendDir, "..", "..");
+    const resolved = await resolveConfig(
+      { configFile: path.join(frontendDir, "vite.config.ts") },
+      "serve"
+    );
+
+    expect(isFileServingAllowed(resolved, path.join(frontendDir, "src", "main.ts"))).toBe(true);
+    expect(
+      isFileServingAllowed(resolved, path.join(repoRoot, "packages", "api-contracts", "src", "index.ts"))
+    ).toBe(true);
+    expect(isFileServingAllowed(resolved, path.join(repoRoot, "config", "project.json"))).toBe(false);
+    expect(isFileServingAllowed(resolved, path.join(repoRoot, "config", "user.project.json"))).toBe(false);
+    expect(
+      isFileServingAllowed(
+        resolved,
+        path.join(repoRoot, "apps", "backend", "var", "demo", "project.demo.json")
+      )
+    ).toBe(false);
   });
 });
