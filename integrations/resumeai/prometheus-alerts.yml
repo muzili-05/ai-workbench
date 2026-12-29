@@ -1,0 +1,103 @@
+# Prometheus alerting rules aligned with ResumeAI Micrometer metrics
+# Source of truth: D:\ResumeAI\backend\platform-common\src\main\java\com\resumeai\observability\ResumeAiMetrics.java
+# Scrape jobs: resumeai-backend, resumeai-ai-service, resumeai-resume-worker
+
+groups:
+  - name: resumeai-observability
+    interval: 30s
+    rules:
+      - alert: ResumeAiServiceDown
+        expr: up{job=~"resumeai-(backend|ai-service|resume-worker)"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          service: career-service
+          project: resumeai
+        annotations:
+          summary: "ResumeAI 实例不可达 ({{ $labels.job }} / {{ $labels.instance }})"
+          description: "Prometheus 连续 1 分钟抓取 /actuator/prometheus 失败，请核查容器健康检查与宿主机资源。"
+          runbook: "01-ai-fallback-and-bulkhead-sop.md"
+
+      - alert: ResumeAiClientBulkheadBusy
+        expr: sum(increase(resumeai_ai_client_calls_total{result=~"busy|timeout|failed"}[5m])) by (endpoint, result) >= 5
+        for: 2m
+        labels:
+          severity: critical
+          service: career-service
+          project: resumeai
+        annotations:
+          summary: "career-service 调用 career-ai-service 出现并发满载或超时 ({{ $labels.endpoint }} / {{ $labels.result }})"
+          description: "5 分钟内 AI 客户端调用出现 busy(503 AI_SERVICE_BUSY)/timeout/failed >= 5 次，可能触发并发上限 16 或下游 DeepSeek 阻塞。"
+          runbook: "01-ai-fallback-and-bulkhead-sop.md"
+
+      - alert: ResumeAiClientConcurrencyNearLimit
+        expr: max(resumeai_ai_client_inflight) >= 14
+        for: 1m
+        labels:
+          severity: warning
+          service: career-service
+          project: resumeai
+        annotations:
+          summary: "career-service 在途 AI 调用数接近并发上限 16 (当前={{ $value }})"
+          description: "在途请求数持续逼近舱壁隔离上限 16，继续增长将返回 503 AI_SERVICE_BUSY。"
+          runbook: "01-ai-fallback-and-bulkhead-sop.md"
+
+      - alert: ResumeAiFallbackRateSpike
+        expr: sum(increase(resumeai_ai_fallbacks_total[5m])) by (use_case, reason) >= 3
+        for: 2m
+        labels:
+          severity: high
+          service: career-ai-service
+          project: resumeai
+        annotations:
+          summary: "career-ai-service 触发确定性规则降级激增 ({{ $labels.use_case }} / {{ $labels.reason }})"
+          description: "Resilience4j 熔断、超时或 JSON 解析异常导致模型调用退回本地规则降级。"
+          runbook: "01-ai-fallback-and-bulkhead-sop.md"
+
+      - alert: ResumeAiRabbitDlqOperationsDetected
+        expr: sum(increase(resumeai_rabbit_dlq_operations_total[10m])) by (queue, action, result) > 0
+        for: 1m
+        labels:
+          severity: critical
+          service: resume-worker
+          project: resumeai
+        annotations:
+          summary: "RabbitMQ 简历解析死信队列产生异常操作 ({{ $labels.queue }} / {{ $labels.action }})"
+          description: "简历异步解析重试耗尽进入死信队列或 Outbox 投递异常，请排查 PDFBox、AI 解析超时与幂等状态机。"
+          runbook: "02-rabbitmq-outbox-dlq-sop.md"
+
+      - alert: ResumeAiRagLatencyOrErrorHigh
+        expr: sum(increase(resumeai_rag_searches_total{result!="success"}[5m])) >= 3 or (histogram_quantile(0.95, sum(rate(resumeai_rag_latency_seconds_bucket[5m])) by (le)) > 3.5)
+        for: 2m
+        labels:
+          severity: high
+          service: career-ai-service
+          project: resumeai
+        annotations:
+          summary: "岗位知识库 RAG 检索错误或 P95 延迟超过 3.5s"
+          description: "请排查 Ollama bge-m3 向量化延迟、Qdrant 容器健康状态及 5s 检索超时阈值。"
+          runbook: "03-rag-qdrant-ollama-sop.md"
+
+      - alert: ResumeAiHallucinationClaimsSpike
+        expr: sum(increase(resumeai_ai_output_unsupported_claims_total[10m])) by (use_case, kind) >= 10
+        for: 3m
+        labels:
+          severity: warning
+          service: career-ai-service
+          project: resumeai
+        annotations:
+          summary: "AI 输出不可溯源声明（幻觉忠实度指标）显著升高 ({{ $labels.use_case }} / {{ $labels.kind }})"
+          description: "生成内容中出现大量无法在原始简历溯源的数字或技术词，需核查提示词模板、输入截断或模型漂移。"
+          runbook: "04-hallucination-and-sse-sop.md"
+
+      - alert: ResumeAiSseFailureSpike
+        expr: sum(increase(resumeai_sse_requests_total{status!="success"}[5m])) by (status) >= 5
+        for: 2m
+        labels:
+          severity: high
+          service: career-service
+          project: resumeai
+        annotations:
+          summary: "模拟面试 SSE 流式响应失败率升高 ({{ $labels.status }})"
+          description: "请排查 SSE 独立线程池耗尽、Nginx proxy_buffering 配置以及 55s 生成超时。"
+          runbook: "04-hallucination-and-sse-sop.md"

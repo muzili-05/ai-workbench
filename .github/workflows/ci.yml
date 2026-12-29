@@ -27,6 +27,8 @@ jobs:
         run: uv run --frozen pyright
       - name: Run pytest suite
         run: uv run --frozen pytest -v
+      - name: Run live multi-process ResumeAI HTTP integration verifier
+        run: uv run --frozen python ../../integrations/resumeai/verify_live_integration.py
 
   contracts-and-frontend:
     runs-on: ubuntu-latest

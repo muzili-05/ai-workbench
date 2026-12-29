@@ -40,9 +40,19 @@ npm install
 npm run frontend:dev
 ```
 
-## 与线上业务系统联动（Prometheus + SOP 案例库示例）
+## 与线上业务系统联动（ResumeAI Prometheus + SOP 案例库实测）
 
-在 `config/user.project.json` 中启用 AIOps 并配置你现有线上业务（例如运行了 Micrometer + Prometheus 的 Spring Boot / 微服务系统）的告警端点即可开启真实监控诊断闭环：
+仓库内置了面向 **ResumeAI**（[`muzili-05/ResumeAI`](https://github.com/muzili-05/ResumeAI)）真实 Micrometer 指标的开箱即用联动资产，详见 [integrations/resumeai/README.md](./integrations/resumeai/README.md)：
+
+- **Prometheus 告警规则**：[integrations/resumeai/prometheus-alerts.yml](./integrations/resumeai/prometheus-alerts.yml)（覆盖 `resumeai_ai_client_calls_total`、`resumeai_ai_client_inflight`、`resumeai_ai_fallbacks_total`、`resumeai_rabbit_dlq_operations_total`、`resumeai_rag_searches_total`、`resumeai_ai_output_unsupported_claims_total`、`resumeai_sse_requests_total` 与 `up`）。
+- **4 份生产排障 SOP 手册**：`integrations/resumeai/sops/*.md`（熔断/舱壁满载、Transactional Outbox & RabbitMQ DLQ、Qdrant+Ollama RAG、幻觉忠实度与 SSE 故障）。
+- **本地真实多进程 HTTP 端到端联调验收脚本**：
+  ```bash
+  cd apps/backend
+  uv run --frozen python ../../integrations/resumeai/verify_live_integration.py
+  ```
+
+在 `config/user.project.json` 中启用 AIOps 并指向 ResumeAI 的 Prometheus 端点：
 
 ```json
 {
