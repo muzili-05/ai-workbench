@@ -1,0 +1,99 @@
+{
+  "app": {
+    "env": "development",
+    "projectName": "ai-workbench",
+    "enabledDomains": ["core"]
+  },
+  "backend": {
+    "host": "127.0.0.1",
+    "port": 8000,
+    "databaseUrl": "sqlite+aiosqlite:///./var/workbench.sqlite3",
+    "corsAllowedOrigins": [
+      "http://127.0.0.1:5173",
+      "http://localhost:5173"
+    ],
+    "logLevel": "INFO"
+  },
+  "auth": {
+    "sessionTtlSeconds": 604800,
+    "sessionIdleTimeoutSeconds": 86400,
+    "touchThrottleSeconds": 60,
+    "rateLimitWindowSeconds": 60,
+    "rateLimitMaxRequests": 30
+  },
+  "jobs": {
+    "concurrency": 2,
+    "leaseSeconds": 30,
+    "idlePollSeconds": 2.0,
+    "defaultMaxAttempts": 3,
+    "shutdownGraceSeconds": 5.0
+  },
+  "frontend": {
+    "title": "AI Workbench",
+    "apiBaseUrl": "http://127.0.0.1:8000"
+  },
+  "llm": {
+    "provider": "openai-compatible",
+    "apiKey": "",
+    "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
+    "chatModel": "",
+    "fastModel": "",
+    "embeddingModel": "",
+    "embeddingDimensions": 1024,
+    "rerankModel": "",
+    "rerankUrl": "",
+    "retrievalApiKey": "",
+    "retrievalBaseUrl": "",
+    "temperature": 0.2,
+    "timeoutSeconds": 120,
+    "maxRetries": 2,
+    "chatExtraBody": {}
+  },
+  "vectorStore": {
+    "uri": "http://127.0.0.1:19530",
+    "collectionName": "workbench_chunks",
+    "vectorDimension": 1024,
+    "indexType": "HNSW",
+    "metricType": "COSINE",
+    "timeoutSeconds": 10,
+    "indexParams": {
+      "M": 16,
+      "efConstruction": 200
+    },
+    "searchParams": {
+      "ef": 64
+    }
+  },
+  "documents": {
+    "blobDir": "./var/blobs",
+    "maxUploadBytes": 10485760,
+    "defaultChunkSize": 1000,
+    "defaultChunkOverlap": 150,
+    "defaultRrfK": 60,
+    "defaultTopK": 8,
+    "maxTopK": 30,
+    "vectorCandidateLimit": 30,
+    "lexicalCandidateLimit": 30,
+    "rerankCandidateLimit": 20,
+    "rerankTimeoutSeconds": 15.0
+  },
+  "mcp": {
+    "allowLocalAllowlist": [],
+    "defaultTimeoutSeconds": 15,
+    "defaultRetries": 1
+  },
+  "workflows": {
+    "checkpointDbPath": "./var/workflow_checkpoints.sqlite3",
+    "maxStepsPerRun": 12
+  },
+  "domains": {
+    "aiops": {
+      "enabled": false,
+      "clsMcpSseUrl": "",
+      "alertTimeoutSeconds": 5.0,
+      "alertSources": [],
+      "maxReplanRounds": 3,
+      "maxPlanSteps": 6
+    }
+  }
+}

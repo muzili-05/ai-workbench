@@ -1,0 +1,14 @@
+{
+  "llm": {
+    "apiKey": "",
+    "chatModel": "",
+    "fastModel": "",
+    "embeddingModel": ""
+  },
+  "domains": {
+    "aiops": {
+      "enabled": false,
+      "clsMcpSseUrl": ""
+    }
+  }
+}

@@ -1,0 +1,29 @@
+# OS & editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local secrets & runtime configs (NEVER commit)
+.env
+.env.*
+config/project.json
+config/user.project.json
+
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+apps/backend/var/
+
+# Node / frontend / contracts
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Agent scratch / handoff
+.agent-handoff.md
