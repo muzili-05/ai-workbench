@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
+import subprocess
+import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -274,3 +276,34 @@ async def test_resumeai_live_prometheus_http_to_aiops_diagnosis_and_case_loop(
         await container.shutdown()
         prom_server.shutdown()
         prom_server.server_close()
+
+
+def test_one_click_demo_sandbox_seed_only_runs_cleanly(tmp_path: Path) -> None:
+    """Ensure the one-click demo sandbox script boots, migrates, seeds 4 SOPs, and exits 0."""
+    demo_dir = tmp_path / "demo_sandbox_test"
+    api_port = _find_free_port()
+    prom_port = _find_free_port()
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "demo_sandbox.py"),
+            "--seed-only",
+            "--reset",
+            "--demo-dir",
+            str(demo_dir),
+            "--api-port",
+            str(api_port),
+            "--prom-port",
+            str(prom_port),
+        ],
+        cwd=REPO_ROOT / "apps" / "backend",
+        capture_output=True,
+        text=True,
+        timeout=45,
+        check=True,
+    )
+    output_json = json.loads(proc.stdout.strip())
+    assert output_json["ok"] is True
+    assert output_json["uploadedSops"] == 4
+    assert output_json["sampleRunId"]
+

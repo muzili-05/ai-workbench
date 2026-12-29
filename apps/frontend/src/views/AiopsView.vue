@@ -141,11 +141,11 @@ async function handleSaveToKnowledge(): Promise<void> {
           :key="run.id"
           type="button"
           class="wb-btn sm"
-          style="justify-content: space-between"
+          style="justify-content: space-between; width: 100%; overflow: hidden"
           :class="{ primary: aiops.activeDetail?.run.id === run.id }"
           @click="aiops.selectRun(run.id)"
         >
-          <span>{{ run.title }}</span>
+          <span class="wb-truncate">{{ run.title }}</span>
           <span
             class="wb-pill"
             :class="run.status === 'succeeded' ? 'ok' : run.status === 'failed' ? 'danger' : 'warn'"

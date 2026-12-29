@@ -62,6 +62,10 @@ textarea {
   flex-direction: column;
   padding: 20px 14px;
   gap: 16px;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
 }
 
 .wb-brand {
@@ -81,6 +85,7 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
   font-size: 0.72rem;
   padding: 2px 8px;
   border-radius: 999px;
@@ -233,6 +238,18 @@ textarea {
   font-size: 0.82rem;
 }
 
+.wb-btn.wb-mobile-toggle {
+  display: none;
+}
+
+.wb-truncate {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
 .wb-input,
 .wb-select,
 .wb-textarea {
@@ -357,7 +374,7 @@ textarea {
     z-index: 25;
   }
 
-  .wb-mobile-toggle {
+  .wb-btn.wb-mobile-toggle {
     display: inline-flex;
   }
 

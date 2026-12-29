@@ -1,100 +1,131 @@
-# AI Workbench（通用 Agent 工作台 + 可插拔 AIOps 智能诊断平台）
+<div align="center">
 
-一个本地优先、面向真实生产观测联动的 AI Agent 工作台：内置受治理 MCP 客户端、双轨 Hybrid RAG 知识库、渐进式 `SKILL.md` 与 CJK 上下文压缩、基于 LangGraph `AsyncSqliteSaver` 的持久状态机，以及可插拔 **AIOps 智能诊断领域**（可直接对接现有线上服务的 Prometheus / Alertmanager 告警与 SOP 知识库）。
+# AI Workbench
 
-## 架构与已实现阶段
+**Local-First AI Agent Workbench & Pluggable AIOps Diagnosis Platform**
 
-| 阶段 | 核心能力 |
-| :--- | :--- |
-| **Stage 1：平台底座与安全内核** | 纯本地 JSON 配置与前后端白名单隔离、SQLite（WAL/FK/UnitOfWork）+ Alembic 零漂移迁移、异步 Argon2 认证与 Session TTL、统一错误/脱敏观测、原子抢占 Durable Job Runtime + 可断点续传 SSE |
-| **Stage 2：双轨解析与 Hybrid RAG** | Markdown / 版面 PDF（PyMuPDF）/ DOCX 双轨解析、正文与 Blob 分离存储、版本化分块、Milvus 过滤下推 + SQLite FTS5 BM25 + RRF + 可降级 Rerank + 三层防僵尸向量清理 |
-| **Stage 3：Agent 编排与 MCP 治理** | 可插拔 `DomainRegistry`、官方 MCP SDK（SSE / Streamable HTTP）+ SSRF 拦截 + TTL 缓存 + 同名冲突自动命名空间 + 工具审计、渐进式 `SKILL.md`、CJK 感知滑窗上下文压缩、批量用户反馈 |
-| **Stage 4：LangGraph 工作流与 AIOps 领域** | 真实 `AsyncSqliteSaver` 断点恢复与 `interrupt()` / `Command(resume=...)` 人工交互引擎；可插拔 `domains/aiops`：并发连接池 Prometheus v1 / Alertmanager v2 告警聚合与脱敏降级、动态 LLM Plan-Execute-Replan、结构化根因/处置报告、一键沉淀 `diagnostic-case` 知识库闭环 |
-| **Stage 5：Vue 3 工作台与契约同步** | Vue 3 + Pinia + 严格 TypeScript 前端、Vite 构建期白名单配置（零后端密钥暴露）、统一 `ApiClient`/`streamSse`（`AbortSignal` + 401 全局登出清理）、rAF 流式渲染、基于 `meta.nav` + `/health` `enabledDomains` 的声明式动态导航、OpenAPI 契约快照防漂移校验 |
+Turn live Prometheus alerts and internal SOP runbooks into evidence-backed root cause analysis — with governed MCP tools, Hybrid RAG, and crash-resumable LangGraph workflows.
 
-## 快速开始
+**English** | **[简体中文](./README.zh-CN.md)**
 
-### 1. 初始化本地 JSON 配置
+[![CI](https://github.com/muzili-05/ai-workbench/actions/workflows/ci.yml/badge.svg)](https://github.com/muzili-05/ai-workbench/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB.svg)](./apps/backend/pyproject.toml)
+[![Vue 3 + TypeScript](https://img.shields.io/badge/Frontend-Vue%203%20%2B%20TS-42b883.svg)](./apps/frontend/package.json)
 
-配置仅从本地 JSON 读取（`config/project.json` 与 `config/user.project.json` 已被 `.gitignore` 忽略，禁止提交）：
+</div>
+
+---
+
+## Live Demo: Simulated Incident -> Alert -> SOP Evidence -> Root Cause -> Knowledge Loop
+
+Watch the full end-to-end flow running live on the zero-config demo sandbox (Simulated Prometheus v1 alerts -> FastAPI + LangGraph `Plan-Execute-Replan` -> Hybrid RAG SOP retrieval -> Structured Root Cause & Remediation -> Promote to `diagnostic-case` -> Retrieve in Knowledge Base):
+
+![AI Workbench AIOps Live Demo](docs/media/aiops-live-demo.gif)
+
+> Full HD H.264 walkthrough video: [`docs/media/aiops-live-demo.mp4`](docs/media/aiops-live-demo.mp4)
+
+---
+
+## Try It Locally in 60 Seconds (Zero Docker · Zero API Keys Required)
+
+No Milvus, no Prometheus setup, and no LLM API key required to try the full workbench. One command boots a simulated Prometheus v1 alert server, FastAPI backend, pre-indexed SOP knowledge base, and the Vue 3 UI:
 
 ```bash
-cp config/project.template.json config/project.json
-cp config/user.project.template.json config/user.project.json
+git clone https://github.com/muzili-05/ai-workbench.git
+cd ai-workbench
+
+# macOS / Linux
+./scripts/demo.sh
+
+# Windows PowerShell
+.\scripts\demo.ps1
+# (If Windows ExecutionPolicy blocks .ps1: powershell -ExecutionPolicy Bypass -File .\scripts\demo.ps1)
 ```
 
-### 2. 启动后端与前端
+Once the terminal prints `AI Workbench + AIOps Demo Sandbox is READY!`:
 
-```bash
-# 1) 启动可选本地向量库基础设施（Milvus / MinIO / etcd）
-docker compose -f infra/compose.yaml up -d
+1. Open **`http://127.0.0.1:5173`** and sign in with **`demo@ai-workbench.local`** / **`DemoPass123!`**.
+2. Click **`AIOps 智能诊断`** in the left sidebar — 3 simulated live Prometheus alerts are already firing.
+3. Click **`一键诊断`** on `ResumeAiRabbitDlqOperationsDetected` to watch live SSE step execution, SOP evidence matching, and structured root-cause reporting.
+4. Click **`沉淀为知识库案例`** and jump to **`知识库与检索`** to search `"RabbitMQ 死信队列 Outbox"` and see both the SOP and your newly promoted case ranked with explainable scores.
 
-# 2) 初始化并启动 FastAPI 后端（apps/backend）
-cd apps/backend
-uv sync
-uv run alembic upgrade head
-uv run uvicorn workbench.api.app:create_app --factory --host 127.0.0.1 --port 8000
+> Want to plug in your own OpenAI-compatible LLM (Qwen / DeepSeek / OpenAI) or Milvus? See **[docs/INSTALLATION.md](./docs/INSTALLATION.md)**.
 
-# 3) 安装依赖并启动 Vue 3 前端（仓库根目录）
-npm install
-npm run frontend:dev
+---
+
+## What It Actually Looks Like
+
+### 1. Live Prometheus / Alertmanager Aggregation & One-Click Diagnosis
+Concurrently polls `prometheus-v1` and `alertmanager-v2` sources over a pooled HTTP client with response size caps and credential-safe error degradation.
+
+![Active Alerts Dashboard](docs/media/screenshot-alerts.png)
+
+### 2. Evidence-Backed Structured Root Cause & Remediation
+Every diagnosis runs on a real LangGraph `StateGraph` (`planner -> executor -> replanner -> reporter`) backed by `AsyncSqliteSaver`, recording execution steps, evidence IDs, and structured root cause + actionable remediation without fabricating logs.
+
+![Structured AIOps Diagnosis Report](docs/media/screenshot-aiops.png)
+
+### 3. Dual-Track Document Ingestion & Explainable Hybrid RAG
+Parses Markdown/text (`structured_text`) and layout-aware PDF/DOCX (`rich_layout`), fuses Milvus vector recall + SQLite FTS5 BM25 via RRF + degradable Rerank, and protects against zombie vectors with versioned chunk commits.
+
+![Hybrid RAG Knowledge Playground](docs/media/screenshot-knowledge.png)
+
+### 4. Governed MCP Tool Connections (SSRF Guard + Namespacing + Audits)
+Supports official MCP SDK (`sse` and `streamable_http`) with strict SSRF private/loopback/path-traversal blocking, TTL discovery cache, automatic `mcp__<slug>__<tool>` collision namespacing, secret header redaction, and full `tool_call_audits`.
+
+![MCP Governance Console](docs/media/screenshot-mcp.png)
+
+---
+
+## Core Engineering Highlights
+
+- **Crash-Resumable Durable Engine**: SQLite (WAL + FK + `UnitOfWork`) + atomic `UPDATE ... RETURNING` job leases + LangGraph `AsyncSqliteSaver` with lease-owner fencing (prevents split-brain writes on lease expiry) and `interrupt()` / `Command(resume=...)` human-in-the-loop pause & resume.
+- **Zero-Leakage Configuration & Auth**: Pure local JSON config (`config/project.json` + `config/user.project.json`, gitignored), build-time Vite allowlist exposing only `{ title, apiBaseUrl }`, async Argon2 password hashing, SHA-256 session tokens with TTL, and frontend `sessionEpoch` + `authOpSeq` isolation across logouts and 401s.
+- **Real Production Service Integration Ready**: Ships with [`integrations/resumeai/`](./integrations/resumeai/README.md) — Prometheus alerting rules, 4 SOP runbooks, and a multi-process live HTTP integration verifier (`verify_live_integration.py`) aligned with [`muzili-05/ResumeAI`](https://github.com/muzili-05/ResumeAI).
+- **Contract-Tested End-to-End**: Shared `@workbench/api-contracts` TypeScript package + committed [`openapi.json`](./packages/api-contracts/openapi.json) drift guard + GitHub Actions CI verifying backend (`ruff`, strict `pyright`, 77 `pytest` cases, live multi-process verifier), contracts (6 tests), and Vue 3 frontend (`vue-tsc`, 15 `vitest` cases, production Vite build).
+
+---
+
+## Architecture Overview
+
+```text
+apps/
+  backend/                FastAPI, SQLAlchemy 2 + Alembic, LangGraph, MCP SDK, Hybrid RAG
+  frontend/               Vue 3, Pinia, strict TypeScript, rAF SSE streaming, declarative nav
+packages/
+  api-contracts/          Shared HTTP/Error/SSE TypeScript contracts + OpenAPI snapshot
+integrations/
+  resumeai/               Real Prometheus alert rules, 4 SOP runbooks, live HTTP E2E verifier
+scripts/
+  demo_sandbox.py         Zero-config one-click demo runner (Simulated Prom + API + Seed + UI)
+  demo.sh / demo.ps1      Cross-platform one-click demo launchers
+infra/
+  compose.yaml            Optional local Milvus / MinIO / etcd stack
 ```
 
-## 与线上业务系统联动（ResumeAI Prometheus + SOP 案例库实测）
+---
 
-仓库内置了面向 **ResumeAI**（[`muzili-05/ResumeAI`](https://github.com/muzili-05/ResumeAI)）真实 Micrometer 指标的开箱即用联动资产，详见 [integrations/resumeai/README.md](./integrations/resumeai/README.md)：
+## Verification & Documentation
 
-- **Prometheus 告警规则**：[integrations/resumeai/prometheus-alerts.yml](./integrations/resumeai/prometheus-alerts.yml)（覆盖 `resumeai_ai_client_calls_total`、`resumeai_ai_client_inflight`、`resumeai_ai_fallbacks_total`、`resumeai_rabbit_dlq_operations_total`、`resumeai_rag_searches_total`、`resumeai_ai_output_unsupported_claims_total`、`resumeai_sse_requests_total` 与 `up`）。
-- **4 份生产排障 SOP 手册**：`integrations/resumeai/sops/*.md`（熔断/舱壁满载、Transactional Outbox & RabbitMQ DLQ、Qdrant+Ollama RAG、幻觉忠实度与 SSE 故障）。
-- **本地真实多进程 HTTP 端到端联调验收脚本**：
+- **Full Installation & Production Config**: [docs/INSTALLATION.md](./docs/INSTALLATION.md)
+- **Real Service Integration Guide (ResumeAI + Prometheus)**: [integrations/resumeai/README.md](./integrations/resumeai/README.md)
+- **Run All Checks Locally**:
   ```bash
+  # Backend (Ruff, strict Pyright, Alembic + 77 pytest tests, live multi-process E2E)
   cd apps/backend
+  uv sync --locked
+  uv run --frozen ruff check .
+  uv run --frozen pyright
+  uv run --frozen pytest -v
   uv run --frozen python ../../integrations/resumeai/verify_live_integration.py
+
+  # Shared contracts & Vue 3 frontend (repo root)
+  npm ci
+  npm run contracts:typecheck && npm run contracts:test
+  npm run frontend:typecheck && npm run frontend:test && npm run frontend:build
   ```
 
-在 `config/user.project.json` 中启用 AIOps 并指向 ResumeAI 的 Prometheus 端点：
+## License
 
-```json
-{
-  "domains": {
-    "aiops": {
-      "enabled": true,
-      "alertTimeoutSeconds": 5.0,
-      "alertSources": [
-        {
-          "id": "prod-prometheus",
-          "type": "prometheus-v1",
-          "alertsApi": "http://<your-prometheus-host>:9090/api/v1/alerts"
-        }
-      ]
-    }
-  }
-}
-```
-
-典型闭环路径：
-1. 在前端 **知识库与检索** 上传业务排障手册（`knowledgeType = sop`）并自动索引。
-2. （可选）在 **MCP 工具治理** 接入真实日志/观测 MCP 服务（零 MCP 亦可基于告警与 SOP 独立运行）。
-3. 在 **AIOps 智能诊断** 拉取线上活跃告警，一键触发 Plan-Execute-Replan 诊断并实时查看执行轨迹、证据链与结构化根因报告。
-4. 诊断完成后一键 **沉淀为知识库案例**（`diagnostic-case`），后续类似告警自动命中历史案例。
-
-## 质量校验命令
-
-```bash
-# 后端：迁移、规范、严格类型、全量测试（含 Alembic 零漂移与 OpenAPI 契约一致性）
-cd apps/backend
-uv run alembic upgrade head
-uv run ruff check .
-uv run pyright
-uv run pytest -v
-
-# 导出最新 OpenAPI 契约快照（当后端路由/模型变化时）
-uv run python scripts/export_openapi.py
-
-# 共享契约 & 前端（仓库根目录；Windows PowerShell 5.1 请使用 npm.cmd）
-npm run contracts:typecheck
-npm run contracts:test
-npm run frontend:typecheck
-npm run frontend:test
-npm run frontend:build
-```
+Released under the [MIT License](./LICENSE).

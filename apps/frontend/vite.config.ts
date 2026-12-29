@@ -8,7 +8,8 @@ import { loadPublicFrontendConfigFromDisk } from "./config/loadPublicConfig";
 
 const frontendDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(frontendDir, "..", "..");
-const publicFrontendConfig = loadPublicFrontendConfigFromDisk(repoRoot);
+const explicitConfigFile = process.env["WORKBENCH_CONFIG_FILE"];
+const publicFrontendConfig = loadPublicFrontendConfigFromDisk(repoRoot, explicitConfigFile);
 
 export default defineConfig({
   plugins: [vue()],

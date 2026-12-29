@@ -1,3 +1,5 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -57,5 +59,28 @@ describe("Vite build-time public frontend config allowlist", () => {
     expect(loaded.title.length).toBeGreaterThan(0);
     expect(loaded.apiBaseUrl).toMatch(/^https?:\/\//);
     expect(Object.keys(loaded).sort()).toEqual(["apiBaseUrl", "title"]);
+  });
+
+  it("loads allowlisted public fields from an explicit demo config JSON file", () => {
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), "wb-public-cfg-"));
+    try {
+      const demoCfgPath = path.join(tempDir, "project.demo.json");
+      writeFileSync(
+        demoCfgPath,
+        JSON.stringify({
+          frontend: { title: "Demo Workbench", apiBaseUrl: "http://127.0.0.1:8011/" },
+          llm: { apiKey: "sk-must-not-leak" }
+        }),
+        "utf-8"
+      );
+      const loaded = loadPublicFrontendConfigFromDisk(tempDir, demoCfgPath);
+      expect(loaded).toEqual({
+        title: "Demo Workbench",
+        apiBaseUrl: "http://127.0.0.1:8011"
+      });
+      expect(JSON.stringify(loaded)).not.toContain("sk-must-not-leak");
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
   });
 });

@@ -1036,10 +1036,19 @@ def _build_fallback_root_cause(state: AiopsWorkflowState) -> str:
 
 def _build_fallback_remediation(state: AiopsWorkflowState) -> list[str]:
     svc = state["service_name"] or "目标服务"
-    return [
-        f"核查 {svc} 最近变更、资源水位（CPU/内存/连接池）及上游依赖错误率。",
-        "结合本次诊断关联的 SOP 与实时证据执行灰度隔离、扩容或回滚操作，并持续观测恢复指标。",
+    steps: list[str] = []
+    kb_hits = [
+        item
+        for item in state["evidence_items"]
+        if item.get("sourceType") == "knowledge" and "无命中" not in str(item.get("title") or "")
     ]
+    if kb_hits:
+        top = kb_hits[0]
+        snippet = " ".join(str(top.get("summary") or "").split())[:140]
+        steps.append(f"优先对照已命中手册「{top['title']}」执行核查与处置：{snippet}")
+    steps.append(f"核查 {svc} 最近变更、资源水位（CPU/内存/连接池/队列积压）及上游依赖错误率。")
+    steps.append("完成隔离、扩容或死信重放后，持续观测 Prometheus 对应告警指标回落并沉淀案例。")
+    return steps
 
 
 def _render_markdown_report(

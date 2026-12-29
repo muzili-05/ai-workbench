@@ -8,6 +8,7 @@
     "apps/frontend"
   ],
   "scripts": {
+    "demo": "uv --directory apps/backend run --frozen python ../../scripts/demo_sandbox.py",
     "contracts:typecheck": "npm --workspace packages/api-contracts run typecheck",
     "contracts:test": "npm --workspace packages/api-contracts run test",
     "frontend:dev": "npm --workspace apps/frontend run dev",

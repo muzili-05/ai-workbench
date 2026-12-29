@@ -67,7 +67,19 @@ function validatePublicApiBaseUrl(rawUrl: string): string {
   return `${parsed.origin}${cleanPath}`;
 }
 
-export function loadPublicFrontendConfigFromDisk(repoRoot: string): PublicFrontendConfig {
+export function loadPublicFrontendConfigFromDisk(
+  repoRoot: string,
+  explicitConfigPath?: string
+): PublicFrontendConfig {
+  if (explicitConfigPath && explicitConfigPath.trim().length > 0) {
+    const resolved = path.resolve(explicitConfigPath.trim());
+    if (!existsSync(resolved)) {
+      throw new Error(`Configured frontend JSON file does not exist: ${resolved}`);
+    }
+    const explicitJson = JSON.parse(readFileSync(resolved, "utf-8")) as unknown;
+    return extractAllowlistedFrontendConfig(explicitJson, null);
+  }
+
   const configDir = path.resolve(repoRoot, "config");
   const primaryPath = path.join(configDir, "project.json");
   const templatePath = path.join(configDir, "project.template.json");
