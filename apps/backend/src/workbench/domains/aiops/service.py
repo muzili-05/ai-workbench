@@ -184,24 +184,30 @@ class AiopsService:
                 existing_doc = None
 
         if existing_doc is None:
-            kb_docs, _total = await self._document_service.list_documents(
-                owner_user_id=owner_user_id,
-                kb_id=target_kb_id,
-                limit=100,
-                offset=0,
-            )
-            existing_doc = next(
-                (
-                    doc
-                    for doc in kb_docs
-                    if doc.status == "ready"
-                    and (
-                        doc.filename == case_filename
-                        or doc.metadata.get("sourceRunId") == detail.run.id
-                    )
-                ),
-                None,
-            )
+            offset = 0
+            page_size = 100
+            while True:
+                kb_docs, total = await self._document_service.list_documents(
+                    owner_user_id=owner_user_id,
+                    kb_id=target_kb_id,
+                    limit=page_size,
+                    offset=offset,
+                )
+                existing_doc = next(
+                    (
+                        doc
+                        for doc in kb_docs
+                        if doc.status == "ready"
+                        and doc.knowledge_type == "diagnostic-case"
+                        and doc.metadata.get("sourceRunId") == detail.run.id
+                    ),
+                    None,
+                )
+                if existing_doc is not None:
+                    break
+                offset += len(kb_docs)
+                if not kb_docs or offset >= total:
+                    break
 
         if existing_doc is not None and existing_doc.status == "ready":
             linked = await self._repo.link_saved_document(

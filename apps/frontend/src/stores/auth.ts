@@ -49,6 +49,8 @@ export const useAuthStore = defineStore("auth", () => {
     token.value = null;
     user.value = null;
     session.value = null;
+    loading.value = false;
+    initialized.value = true;
     errorMessage.value = null;
     writeStoredToken(null);
     resetAllStores();

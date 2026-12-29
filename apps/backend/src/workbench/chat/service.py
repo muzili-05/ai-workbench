@@ -734,6 +734,21 @@ class ChatService:
                         },
                     )
 
+                    remaining_exec = stream_deadline - monotonic()
+                    if remaining_exec <= 0:
+                        latency_ms = int((monotonic() - active_audit_started) * 1000)
+                        timeout_msg = "Chat stream exceeded wall-clock timeout."
+                        await self._repo.finish_tool_audit(
+                            audit_id=audit_id,
+                            status="error",
+                            result_summary=None,
+                            error_summary=timeout_msg,
+                            latency_ms=latency_ms,
+                            now=self._clock(),
+                        )
+                        active_audit_id = None
+                        raise LlmChatError(timeout_msg)
+
                     try:
                         tool_output, summary, new_citations = await asyncio.wait_for(
                             self._execute_tool(
@@ -743,7 +758,7 @@ class ChatService:
                                 loaded_skill_texts=loaded_skill_texts,
                                 mcp_tools_by_name=mcp_tools_by_name,
                             ),
-                            timeout=max(0.1, stream_deadline - monotonic()),
+                            timeout=remaining_exec,
                         )
                         latency_ms = int((monotonic() - active_audit_started) * 1000)
                         await self._repo.finish_tool_audit(

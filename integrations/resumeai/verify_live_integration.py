@@ -253,7 +253,7 @@ def run_live_integration() -> dict[str, Any]:
                 diag.raise_for_status()
                 run_id = diag.json()["data"]["run"]["id"]
 
-                # Stream live SSE until terminal event.
+                # Stream live SSE until terminal event and assert clean job.complete.
                 sse_events: list[str] = []
                 with client.stream(
                     "GET", f"/aiops/diagnostics/{run_id}:stream", headers=headers
@@ -265,6 +265,7 @@ def run_live_integration() -> dict[str, Any]:
                             sse_events.append(evt)
                             if evt in {"job.complete", "job.error"}:
                                 break
+                assert sse_events and sse_events[-1] == "job.complete", sse_events
 
                 detail = client.get(f"/aiops/diagnostics/{run_id}", headers=headers).json()["data"]
                 assert detail["run"]["status"] == "succeeded", detail

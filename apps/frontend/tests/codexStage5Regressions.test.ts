@@ -260,4 +260,32 @@ describe("Codex Stage 5 frontend P0/P1/P2 regressions", () => {
       reqSpy.mockRestore();
     }
   });
+
+  it("Gate2 P1-1: restoreSession hitting 401 resets loading=false and initialized=true", async () => {
+    const auth = useAuthStore();
+    auth.bindApiClient();
+    auth.token = "tok_expired";
+
+    const reqSpy = vi.spyOn(apiClient, "request").mockImplementation(async () => {
+      apiClient.notifyUnauthorized(apiClient.getSessionEpoch());
+      throw new Error("AUTH_UNAUTHORIZED");
+    });
+
+    try {
+      const ok1 = await auth.restoreSession();
+      expect(ok1).toBe(false);
+      expect(auth.loading).toBe(false);
+      expect(auth.initialized).toBe(true);
+      expect(auth.token).toBeNull();
+
+      // Repeating restore after another expired token still leaves login form unblocked.
+      auth.token = "tok_expired_2";
+      const ok2 = await auth.restoreSession();
+      expect(ok2).toBe(false);
+      expect(auth.loading).toBe(false);
+      expect(auth.initialized).toBe(true);
+    } finally {
+      reqSpy.mockRestore();
+    }
+  });
 });

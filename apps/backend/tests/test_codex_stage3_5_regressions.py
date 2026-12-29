@@ -24,7 +24,11 @@ from tests.conftest import (
 )
 from workbench.api.app import create_app
 from workbench.api.container import AppContainer, build_app_container
-from workbench.chat.llm import _parse_openai_sse_stream  # pyright: ignore[reportPrivateUsage]
+from workbench.chat.llm import (
+    LlmStreamChunk,
+    LlmToolCall,
+    _parse_openai_sse_stream,  # pyright: ignore[reportPrivateUsage]
+)
 from workbench.chat.memory import CompactableMessage, build_compaction_prompt_with_boundary
 from workbench.config import AlertSourceSettings
 from workbench.documents.blob_store import LocalFileBlobStore
@@ -626,4 +630,103 @@ async def test_gate1_truncated_length_finish_rejects_malformed_tool_call() -> No
     response = httpx.Response(200, content=sse_body)
     chunks = [chunk async for chunk in _parse_openai_sse_stream(response)]
     assert all(len(chunk.tool_calls) == 0 for chunk in chunks)
+
+
+async def test_gate2_slow_sse_consumer_deadline_prevents_expired_mcp_tool_launch(
+    tmp_path: Path,
+) -> None:
+    """If wall-clock deadline expires while yielding tool.call(started), tool MUST NOT execute."""
+    db_file = tmp_path / "slow_consumer.sqlite3"
+    run_alembic_upgrade(db_file)
+    cfg = make_test_config(
+        f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        blob_dir=str(tmp_path / "blobs"),
+        checkpoint_db_path=str(tmp_path / "cp.sqlite3"),
+    )
+    # Tight 0.08s stream timeout so pausing on tool.call(started) exhausts the budget.
+    tight_chat_cfg = cfg.chat.__class__(
+        default_context_window_tokens=cfg.chat.default_context_window_tokens,
+        sliding_window_messages=cfg.chat.sliding_window_messages,
+        auto_compact_threshold_ratio=cfg.chat.auto_compact_threshold_ratio,
+        every_n_turns_compact=cfg.chat.every_n_turns_compact,
+        max_tool_rounds=cfg.chat.max_tool_rounds,
+        stream_timeout_seconds=0.08,
+        max_skill_bytes=cfg.chat.max_skill_bytes,
+    )
+    cfg = cfg.__class__(
+        app=cfg.app,
+        backend=cfg.backend,
+        auth=cfg.auth,
+        jobs=cfg.jobs,
+        frontend=cfg.frontend,
+        llm=cfg.llm,
+        vector_store=cfg.vector_store,
+        documents=cfg.documents,
+        mcp=cfg.mcp,
+        chat=tight_chat_cfg,
+        workflows=cfg.workflows,
+        aiops=cfg.aiops,
+        raw=cfg.raw,
+    )
+    chat_model = StubChatModelProvider(configured=True)
+    mcp_transport = StubMcpTransport()
+    mcp_url = "https://slow-check.example.com/sse"
+    mcp_transport.tools_by_url[mcp_url] = [
+        McpToolDefinition(
+            name="slow_mcp_op",
+            description="Test op",
+            input_schema={"type": "object", "properties": {}},
+            server_id="s1",
+            server_name="SlowServer",
+        )
+    ]
+    container = build_app_container(
+        config=cfg,
+        blob_store=LocalFileBlobStore(tmp_path / "blobs"),
+        vector_store=InMemoryVectorStore(),
+        embedding_provider=DeterministicEmbeddingProvider(dimensions=64, configured=True),
+        rerank_provider=StubRerankProvider(configured=False),
+        chat_model=chat_model,
+        mcp_transport=mcp_transport,
+        mcp_resolver=stub_public_dns_resolver,
+        alert_provider=StubAlertProvider(),
+        checkpointer_db_path=tmp_path / "cp.sqlite3",
+        clock=MutableClock(),
+    )
+    await container.startup()
+    app = create_app(container=container)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://testserver") as c:
+            uid, headers = await _register_user(c, "slow_consumer@example.com")
+            await c.post(
+                "/mcp/connections",
+                headers=headers,
+                json={"name": "SlowServer", "transport": "sse", "url": mcp_url, "enabled": True},
+            )
+            sess = await container.chat_service.create_session(owner_user_id=uid, title="Slow")
+            chat_model.queue_round(
+                [
+                    LlmStreamChunk(
+                        tool_calls=(
+                            LlmToolCall(id="call_1", name="slow_mcp_op", arguments={}),
+                        ),
+                        finish_reason="tool_calls",
+                    )
+                ]
+            )
+            events: list[str] = []
+            async for evt in container.chat_service.stream_turn(
+                owner_user_id=uid,
+                session_id=sess.id,
+                content="run slow op",
+            ):
+                events.append(evt.event_type)
+                if evt.event_type == "tool.call" and evt.payload.get("status") == "started":
+                    # Simulate slow SSE consumer stalling past the 0.08s deadline before tool exec.
+                    await asyncio.sleep(0.12)
+            assert "chat.error" in events
+            assert mcp_transport.tool_calls == []
+    finally:
+        await container.shutdown()
+
 
